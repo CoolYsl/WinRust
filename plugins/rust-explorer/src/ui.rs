@@ -225,6 +225,8 @@ pub fn row_height(list: HWND, on: bool) {
 
 thread_local! {
     static ROWHOT: Cell<isize> = const { Cell::new(-1) }; // list row under the pointer
+    static HDRHOT: Cell<isize> = const { Cell::new(-1) }; // date heading under the pointer in the grouped icon view
+    static HDR_H: Cell<i32> = const { Cell::new(0) }; // height of a system group heading band, learned from the layout
     static FONTS: Cell<(isize, isize)> = const { Cell::new((0, 0)) }; // (name, details) fonts of the list rows
     static EDIT_ROW: Cell<isize> = const { Cell::new(-1) }; // row currently being renamed inline
     static EDIT_RECT: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) }; // clamped rect for the rename EDIT control
@@ -327,7 +329,8 @@ fn items_text(k: usize) -> String {
 pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     let cd = &*(lp as *const NMLVCUSTOMDRAW);
     let list = cd.nmcd.hdr.hwndFrom;
-    let (drives, thumbs) = ST.with(|c| c.try_borrow().map_or((false, true), |s| (this_pc(&s.dir) && !searching(), s.thumbs)));
+    let (drives, thumbs, grouped_icons) = ST.with(|c| c.try_borrow().map_or((false, true, false), |s| (this_pc(&s.dir) && !searching(), s.thumbs, s.grouped_icons && s.glist == list)));
+    if grouped_icons { return grouped_icons_draw(lp); } // the system list's date headings, repainted like the details ones
     if thumbs && !drives { return CDRF_DODEFAULT as isize; }
     let dc = cd.nmcd.hdc;
     let mut cr: RECT = std::mem::zeroed();
@@ -435,6 +438,84 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     }
 }
 
+/// The grouped icon view is the system list view with real groups; its date headings sit in a band at the top of each
+/// group. Returns each present heading as (bucket, band rect, folded), reading the real layout from the list.
+unsafe fn icon_heading_bands(list: HWND) -> Vec<(usize, RECT, bool)> {
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(list, &mut cr);
+    let mut header_h = HDR_H.get();
+    let mut found: Vec<(usize, i32, bool, Option<i32>)> = Vec::new();
+    for b in 0..8usize {
+        let mut g: LVGROUP = std::mem::zeroed();
+        g.cbSize = size_of::<LVGROUP>() as u32;
+        g.mask = LVGF_STATE | LVGF_ITEMS;
+        g.stateMask = LVGS_COLLAPSED;
+        g.iGroupId = b as i32 + 1;
+        if SendMessageW(list, LVM_GETGROUPINFO, b + 1, &mut g as *mut _ as isize) < 0 { continue; }
+        let mut r: RECT = std::mem::zeroed();
+        if SendMessageW(list, LVM_GETGROUPRECT, b + 1, &mut r as *mut _ as isize) == 0 { continue; }
+        let folded = g.state & LVGS_COLLAPSED != 0;
+        let mut item_top = None;
+        if !folded && g.cItems > 0 {
+            // an unfolded group's first item sits right under its heading: the gap is the heading band
+            let mut ir = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
+            if SendMessageW(list, LVM_GETITEMRECT, g.iFirstItem as usize, &mut ir as *mut _ as isize) != 0 && ir.bottom > ir.top && ir.top > r.top {
+                item_top = Some(ir.top);
+                header_h = ir.top - r.top;
+            }
+        }
+        found.push((b, r.top, folded, item_top));
+    }
+    if header_h <= 0 { header_h = sc(26); }
+    HDR_H.set(header_h);
+    found.into_iter().filter_map(|(b, top, folded, item_top)| {
+        let bottom = item_top.unwrap_or(top + header_h);
+        (bottom > top).then(|| (b, rc(0, top, cr.right, bottom), folded))
+    }).collect()
+}
+
+/// Bucket of the date heading at client point (x, y) of the grouped icon list, if any.
+unsafe fn heading_at(list: HWND, x: i32, y: i32) -> Option<usize> {
+    icon_heading_bands(list).into_iter().find(|(_, band, _)| y >= band.top && y < band.bottom && x < band.right).map(|(b, _, _)| b)
+}
+
+/// Paints a date heading in the details view's style (chevron, accent name, hairline) over `band`, in the band's own height.
+unsafe fn paint_group_heading(dc: HDC, band: RECT, title: &str, folded: bool, hot: bool) {
+    let bg = listbg();
+    let b = CreateSolidBrush(bg);
+    FillRect(dc, &band, b);
+    DeleteObject(b);
+    if hot { fill(dc, band, mix(bg, pal().text, 0.055), 0); }
+    let x0 = band.left + sc(14);
+    let glyph = font(11, 400, winrust_common::style::icon_face()) as HFONT;
+    let ofg = SelectObject(dc, glyph);
+    text(dc, if folded { "\u{E76C}" } else { "\u{E70D}" }, rc(x0, band.top, x0 + sc(18), band.bottom), pal().dim, DT_LEFT);
+    SelectObject(dc, ofg);
+    DeleteObject(glyph);
+    let of = SelectObject(dc, list_fonts().0 as HFONT);
+    text(dc, title, rc(x0 + sc(20), band.top, band.right, band.bottom), pal().accent, DT_LEFT);
+    SelectObject(dc, of);
+    fill(dc, rc(band.left + sc(16), band.bottom - 1, band.right - sc(16), band.bottom), pal().line, 0);
+}
+
+/// Custom draw of the grouped icon list: the list paints groups and items; its date headings are painted over in the
+/// same style as the details view's heading rows once the list is done.
+unsafe fn grouped_icons_draw(lp: LPARAM) -> LRESULT {
+    let cd = &*(lp as *const NMLVCUSTOMDRAW);
+    match cd.nmcd.dwDrawStage {
+        CDDS_PREPAINT => CDRF_NOTIFYPOSTPAINT as isize,
+        CDDS_POSTPAINT => {
+            let (list, dc) = (cd.nmcd.hdr.hwndFrom, cd.nmcd.hdc);
+            let hot = HDRHOT.get();
+            for (b, band, folded) in icon_heading_bands(list) {
+                paint_group_heading(dc, band, bucket_name(b), folded, hot == b as isize);
+            }
+            CDRF_DODEFAULT as isize
+        }
+        _ => CDRF_DODEFAULT as isize,
+    }
+}
+
 /// Name column takes what the other three leave, so the list never needs a horizontal scrollbar.
 pub unsafe fn fit_columns(list: HWND) {
     let mut cr: RECT = std::mem::zeroed();
@@ -480,20 +561,41 @@ unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
         if BRUSH.get() == 0 { BRUSH.set(CreateSolidBrush(pill()) as isize); }
         return BRUSH.get();
     }
+    if m == WM_LBUTTONDOWN || m == WM_LBUTTONDBLCLK || m == WM_LBUTTONUP {
+        // grouped icon view: a date heading (chevron, name or the rest of its band) folds its group on one click
+        let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+        if ST.with(|c| c.try_borrow().is_ok_and(|st| st.grouped_icons && st.glist == h)) {
+            if let Some(b) = heading_at(h, x, y) {
+                if m == WM_LBUTTONDOWN { SetFocus(h); toggle_icon_group(h, b); }
+                return 0; // the second press of a double click must not fold it back
+            }
+        }
+    }
     if m == WM_MOUSEMOVE {
         // hover row for list_draw
         let mut ht: LVHITTESTINFO = std::mem::zeroed();
-        ht.pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+        let (mx, my) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+        ht.pt = POINT { x: mx, y: my };
         let i = SendMessageW(h, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
         let old = ROWHOT.replace(i);
-        if old != i {
+        let mut moved = old != i;
+        if moved {
             redraw_row(h, old);
             redraw_row(h, i);
+        }
+        // date heading under the pointer in the grouped icon view (same soft highlight as the details headings)
+        let hb = if ST.with(|c| c.try_borrow().is_ok_and(|st| st.grouped_icons && st.glist == h)) { heading_at(h, mx, my).map_or(-1, |b| b as isize) } else { -1 };
+        if HDRHOT.replace(hb) != hb {
+            moved = true;
+            InvalidateRect(h, ptr::null(), 0);
+        }
+        if moved {
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
         }
     } else if m == WM_MOUSELEAVE {
         redraw_row(h, ROWHOT.replace(-1));
+        if HDRHOT.replace(-1) != -1 { InvalidateRect(h, ptr::null(), 0); }
     } else if m == WM_SETFOCUS || m == WM_KILLFOCUS {
         InvalidateRect(h, ptr::null(), 0); // the selection is accent-coloured only while the list has the focus
     }
