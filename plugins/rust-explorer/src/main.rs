@@ -2084,16 +2084,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     } else if is_this_pc_address(text) || text.eq_ignore_ascii_case(pc_label()) {
                         load(h, THIS_PC.into());
                     } else {
-                        let p = PathBuf::from(text);
-                        // \\server\share that is not open yet: Windows asks for the login (#23), on a worker: it waits for the
-                        // server and the box; WM_NET opens the folder or says it could not
-                        if unc_share(&p).is_some() && !p.is_dir() {
-                            let hw = h as usize; // HWND is not Send
-                            std::thread::spawn(move || {
-                                let ok = net_connect(hw as HWND, &p);
-                                PostMessageW(hw as HWND, WM_NET, Box::into_raw(Box::new((p, ok))) as usize, 0);
-                            });
-                        } else if p.is_dir() || zipx::split_zip(&p).is_some() { load(h, p); } // also a path inside a .zip
+                        open_path(h, PathBuf::from(text));
                     }
                 }
                 SetWindowTextW(edit, w(&address_text(&cur_dir())).as_ptr()); // also undoes a bad path / Esc
