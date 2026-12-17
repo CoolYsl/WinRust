@@ -66,7 +66,20 @@ pub(super) fn search(h: HWND, q: &str) {
     };
     ui::set_search(Some(q.to_string()));
     unsafe { SetWindowTextW(h, w(&title).as_ptr()) };
-    let list = ST.with_borrow_mut(|st| { st.rows = rows; st.list });
+    // search hits are a flat list on the virtual list, also when the folder behind them is grouped in the icon view
+    if ST.with_borrow(|st| st.grouped_icons) {
+        sync_group_state();
+        let (main_list, glist) = ST.with_borrow(|st| (st.main_list, st.glist));
+        unsafe {
+            ShowWindow(glist, SW_HIDE);
+            ShowWindow(main_list, SW_SHOW);
+            if GetFocus() == glist { SetFocus(main_list); }
+        }
+    }
+    let list = ST.with_borrow_mut(|st| {
+        if st.grouped_icons { st.list = st.main_list; st.grouped_icons = false; st.hidden = std::array::from_fn(|_| Vec::new()); }
+        st.rows = rows; st.list
+    });
     list_view(list, false);
     reset_thumbs();
     put(list, LVM_DELETEALLITEMS, 0, 0);
