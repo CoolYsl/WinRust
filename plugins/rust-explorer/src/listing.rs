@@ -375,7 +375,7 @@ unsafe fn fill_icon_groups(list: HWND, dir: &Path) {
             g.cchHeader = title.encode_utf16().count() as i32;
             g.iGroupId = b as i32 + 1;
             g.stateMask = LVGS_COLLAPSIBLE | LVGS_COLLAPSED;
-            g.state = LVGS_COLLAPSIBLE | if collapsed & (1 << b) != 0 { LVGS_COLLAPSED } else { 0 };
+            g.state = LVGS_COLLAPSIBLE; // laid out unfolded first, so fit_group_metrics can measure the heading band
             put(list, LVM_INSERTGROUP, usize::MAX, &g as *const _ as isize);
         }
         for (i, (label, gid)) in specs.iter().enumerate() {
@@ -389,6 +389,17 @@ unsafe fn fill_icon_groups(list: HWND, dir: &Path) {
             put(list, LVM_INSERTITEMW, 0, &it as *const _ as isize);
         }
         put(list, LVM_ENABLEGROUPVIEW, 1, 0);
+        ui::fit_group_metrics(list); // every heading row (folded or not) is one ROW_H tall
+        for b in 0..8usize {
+            if collapsed & (1 << b) == 0 { continue; }
+            let mut g: LVGROUP = std::mem::zeroed();
+            g.cbSize = size_of::<LVGROUP>() as u32;
+            g.mask = LVGF_STATE;
+            g.iGroupId = b as i32 + 1;
+            g.stateMask = LVGS_COLLAPSED;
+            g.state = LVGS_COLLAPSIBLE | LVGS_COLLAPSED;
+            put(list, LVM_SETGROUPINFO, b + 1, &g as *const _ as isize);
+        }
     }
     // the virtual list asks for thumbnails only for the rows it paints; this list is not virtual, so ask for every row
     let era = GEN.load(Relaxed);

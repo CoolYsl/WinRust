@@ -174,7 +174,11 @@ pub unsafe fn restyle(h: HWND) {
     if list.is_null() { EnumChildWindows(h, Some(each), 0); } // Recycle Bin owns its controls
     else {
         style_browser_list(list, edit);
-        if !glist.is_null() { style_browser_list(glist, edit); }
+        if !glist.is_null() {
+            style_browser_list(glist, edit);
+            // a new style or DPI changes the row height (and the border's colour): re-fit the date group boxes
+            if ST.with_borrow(|s| s.grouped_icons) { fit_group_metrics(glist); InvalidateRect(glist, ptr::null(), 0); }
+        }
     }
     for f in [a, b].into_iter().filter(|&f| f != 0) {
         DeleteObject(f as HGDIOBJ);
@@ -444,9 +448,42 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     }
 }
 
+/// Sizes the native group boxes so a heading row is one ROW_H tall in every state, folded or not, like the details
+/// view's rows. The control's heading band is shorter than ROW_H; the difference is added as a blank bottom border
+/// (`LVM_SETGROUPMETRICS`), which is the one group height knob the list view offers. It applies to every group, so an
+/// unfolded group simply gets that much blank space under its last row; the border draws no line.
+pub(crate) unsafe fn fit_group_metrics(list: HWND) {
+    let mut band = 0;
+    for b in 0..8usize {
+        let mut g: LVGROUP = std::mem::zeroed();
+        g.cbSize = size_of::<LVGROUP>() as u32;
+        g.mask = LVGF_ITEMS;
+        g.iGroupId = b as i32 + 1;
+        if SendMessageW(list, LVM_GETGROUPINFO, b + 1, &mut g as *mut _ as isize) < 0 || g.cItems == 0 { continue; }
+        let mut r: RECT = std::mem::zeroed();
+        if SendMessageW(list, LVM_GETGROUPRECT, b + 1, &mut r as *mut _ as isize) == 0 { continue; }
+        let mut ir = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
+        if SendMessageW(list, LVM_GETITEMRECT, g.iFirstItem as usize, &mut ir as *mut _ as isize) != 0 && ir.top > r.top {
+            band = ir.top - r.top;
+            break;
+        }
+    }
+    if band <= 0 { band = HDR_H.get(); }
+    if band <= 0 { return; }
+    HDR_H.set(band);
+    let bg = listbg();
+    let mut gm: LVGROUPMETRICS = std::mem::zeroed();
+    gm.cbSize = size_of::<LVGROUPMETRICS>() as u32;
+    gm.mask = LVGMF_BORDERSIZE | LVGMF_BORDERCOLOR;
+    gm.Bottom = (sc(ROW_H) - band).max(0) as u32;
+    (gm.crLeft, gm.crTop, gm.crRight, gm.crBottom) = (bg, bg, bg, bg);
+    SendMessageW(list, LVM_SETGROUPMETRICS, 0, &gm as *const _ as isize);
+}
+
 /// The grouped icon view is the system list view with real groups; its date headings sit in a band at the top of each
-/// group. Returns each present heading as (bucket, heading row rect, folded): the row is drawn as tall as the details
-/// view's heading rows (ROW_H) over the band and the blank strip above the icons, never past the next heading.
+/// group. Returns each present heading as (bucket, heading row rect, folded), reading the real layout from the list.
+/// After `fit_group_metrics` every group, folded or not, is at least one ROW_H tall, so every heading row is ROW_H
+/// tall too (never past the next heading or the bottom of the view).
 unsafe fn icon_heading_bands(list: HWND) -> Vec<(usize, RECT, bool)> {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
@@ -477,14 +514,19 @@ unsafe fn icon_heading_bands(list: HWND) -> Vec<(usize, RECT, bool)> {
     }
     if header_h <= 0 { header_h = sc(26); }
     HDR_H.set(header_h);
+    heading_rows(found, cr.right, cr.bottom, sc(ROW_H))
+}
+
+/// Builds the heading rows from the groups' boxes: `found` holds (bucket, group top, folded, band bottom) in any order.
+/// Each row starts at its group's top and is one `row_h` tall, clamped by the next group and the view's bottom.
+fn heading_rows(mut found: Vec<(usize, i32, bool, i32)>, right: i32, client_bottom: i32, row_h: i32) -> Vec<(usize, RECT, bool)> {
     found.sort_by_key(|f| f.1);
     let mut out = Vec::with_capacity(found.len());
     for i in 0..found.len() {
         let (b, top, folded, natural) = found[i];
-        let limit = found.get(i + 1).map_or(cr.bottom, |n| n.1).min(cr.bottom);
-        let want = if folded { natural } else { top + sc(ROW_H) };
-        let bottom = want.min(limit).max(natural.min(limit));
-        if bottom > top { out.push((b, rc(0, top, cr.right, bottom), folded)); }
+        let limit = found.get(i + 1).map_or(client_bottom, |n| n.1).min(client_bottom);
+        let bottom = (top + row_h).min(limit).max(natural.min(limit));
+        if bottom > top { out.push((b, rc(0, top, right, bottom), folded)); }
     }
     out
 }
@@ -504,16 +546,13 @@ unsafe fn draw_group_heading(dc: HDC, area: RECT, title: &str, folded: bool, hot
     if hot { fill(dc, area, mix(bg, pal().text, 0.055), 0); }
     SetBkMode(dc, TRANSPARENT as i32);
     let x0 = area.left + sc(14);
-    // the details rows and the unfolded bands are ROW_H tall; a folded band is only as tall as its native strip,
-    // so its chevron and title are centred in it instead of using the ROW_H offsets (which would clip the title)
-    let (ay, ty) = if area.bottom - area.top < sc(ROW_H) { (area.top, area.top) } else { (area.top + sc(7), area.top + sc(8)) };
     let glyph = font(11, 400, winrust_common::style::icon_face()) as HFONT;
     let ofg = SelectObject(dc, glyph);
-    text(dc, if folded { "\u{E76C}" } else { "\u{E70D}" }, rc(x0, ay, x0 + sc(18), area.bottom), pal().dim, DT_LEFT);
+    text(dc, if folded { "\u{E76C}" } else { "\u{E70D}" }, rc(x0, area.top + sc(7), x0 + sc(18), area.bottom), pal().dim, DT_LEFT);
     SelectObject(dc, ofg);
     DeleteObject(glyph);
     let of = SelectObject(dc, list_fonts().0 as HFONT);
-    text(dc, title, rc(x0 + sc(20), ty, area.right, area.bottom), pal().accent, DT_LEFT);
+    text(dc, title, rc(x0 + sc(20), area.top + sc(8), area.right, area.bottom), pal().accent, DT_LEFT);
     SelectObject(dc, of);
     fill(dc, rc(area.left + sc(16), area.bottom - 1, area.right - sc(16), area.bottom), pal().line, 0);
 }
@@ -1397,5 +1436,108 @@ mod rename_tests {
         assert_eq!(stem_utf16_len("README", false), 6);
         assert_eq!(stem_utf16_len("v0.8.3", true), 6);
         assert_eq!(stem_utf16_len("新建文档.txt", false), 4);
+    }
+}
+
+#[cfg(test)]
+mod heading_tests {
+    use super::*;
+
+    #[test]
+    fn heading_rows_are_one_height_folded_or_not() {
+        // after fit_group_metrics a folded group's box (native band + bottom border) is already one row tall
+        let rows = heading_rows(vec![(1, 0, true, 26), (0, 45, false, 71)], 800, 600, 45);
+        assert_eq!(rows.len(), 2);
+        assert!((rows[0].1.top, rows[0].1.bottom, rows[0].1.left, rows[0].1.right, rows[0].2) == (0, 45, 0, 800, true));
+        assert!((rows[1].1.top, rows[1].1.bottom, rows[1].2) == (45, 90, false));
+    }
+
+    #[test]
+    fn heading_rows_never_overlap_a_shorter_next_group() {
+        // a group sits closer than one row (e.g. a folded band without the bottom border): the row stops there
+        let rows = heading_rows(vec![(0, 0, false, 26), (2, 126, false, 152), (1, 100, true, 126)], 800, 600, 45);
+        assert_eq!((rows[0].1.top, rows[0].1.bottom), (0, 45));
+        assert_eq!((rows[1].1.top, rows[1].1.bottom), (100, 126));
+        assert_eq!((rows[2].1.top, rows[2].1.bottom), (126, 171));
+    }
+
+    #[test]
+    fn heading_rows_stay_inside_the_view() {
+        let rows = heading_rows(vec![(0, 0, true, 26)], 800, 30, 45);
+        assert_eq!((rows[0].1.top, rows[0].1.bottom), (0, 30));
+        assert!(heading_rows(vec![], 800, 600, 45).is_empty());
+    }
+
+    /// A real grouped SysListView32 laid out like the grouped icon view: LVM_SETGROUPMETRICS must give a folded
+    /// group the same heading row height as an unfolded one. Needs the common controls v6 manifest of the binary.
+    #[test]
+    fn group_metrics_make_folded_headings_as_tall_as_unfolded_ones() {
+        unsafe fn group(list: HWND, id: usize, state: u32, state_mask: u32) {
+            let mut g: LVGROUP = std::mem::zeroed();
+            g.cbSize = size_of::<LVGROUP>() as u32;
+            g.mask = LVGF_STATE;
+            g.iGroupId = id as i32;
+            g.stateMask = state_mask;
+            g.state = state;
+            SendMessageW(list, LVM_SETGROUPINFO, id, &g as *const _ as isize);
+        }
+        unsafe {
+            init_scale();
+            let inst = GetModuleHandleW(ptr::null());
+            let cls = w("RustExplorerHeadingTest");
+            let mut wc: WNDCLASSW = std::mem::zeroed();
+            wc.lpfnWndProc = Some(DefWindowProcW);
+            wc.hInstance = inst;
+            wc.lpszClassName = cls.as_ptr();
+            RegisterClassW(&wc);
+            let h = CreateWindowExW(0, cls.as_ptr(), ptr::null(), WS_OVERLAPPEDWINDOW, 0, 0, 900, 600, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
+            assert!(!h.is_null());
+            let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_SHAREIMAGELISTS, 0, 0, 860, 560, h, ptr::null_mut(), inst, ptr::null());
+            assert!(!list.is_null());
+            let f = font(14, 400, ui_face());
+            SendMessageW(list, WM_SETFONT, f as usize, 1);
+            for (i, title) in ["Today", "Yesterday", "Last week"].iter().enumerate() {
+                let mut text = w(title);
+                let mut g: LVGROUP = std::mem::zeroed();
+                g.cbSize = size_of::<LVGROUP>() as u32;
+                g.mask = LVGF_HEADER | LVGF_GROUPID | LVGF_STATE;
+                g.pszHeader = text.as_mut_ptr();
+                g.cchHeader = title.encode_utf16().count() as i32;
+                g.iGroupId = i as i32 + 1;
+                g.stateMask = LVGS_COLLAPSIBLE;
+                g.state = LVGS_COLLAPSIBLE;
+                SendMessageW(list, LVM_INSERTGROUP, usize::MAX, &g as *const _ as isize);
+            }
+            for i in 0..6usize {
+                let mut text = w(&format!("item {i}"));
+                let mut it: LVITEMW = std::mem::zeroed();
+                it.mask = LVIF_TEXT | LVIF_GROUPID | LVIF_IMAGE;
+                it.iItem = i as i32;
+                it.pszText = text.as_mut_ptr();
+                it.iGroupId = (i / 2) as i32 + 1;
+                it.iImage = I_IMAGENONE;
+                SendMessageW(list, LVM_INSERTITEMW, 0, &it as *const _ as isize);
+            }
+            SendMessageW(list, LVM_ENABLEGROUPVIEW, 1, 0);
+            fit_group_metrics(list);
+            let row = sc(ROW_H);
+            let open = icon_heading_bands(list);
+            assert_eq!(open.len(), 3);
+            for &(_, r, folded) in &open {
+                assert_eq!(r.bottom - r.top, row, "unfolded heading");
+                assert!(!folded);
+            }
+            group(list, 2, LVGS_COLLAPSIBLE | LVGS_COLLAPSED, LVGS_COLLAPSED);
+            let folded = icon_heading_bands(list);
+            assert_eq!(folded.len(), 3);
+            for &(_, r, _) in &folded {
+                assert_eq!(r.bottom - r.top, row, "folded heading");
+            }
+            assert!(folded[1].2, "second heading is the folded one");
+            assert_eq!((folded[1].1.top, folded[1].1.bottom), (open[1].1.top, open[1].1.bottom), "folded heading keeps its place and height");
+            // a click anywhere in the folded row folds/unfolds that group, not its neighbour
+            assert_eq!(heading_at(list, 10, folded[1].1.top + row / 2), Some(1));
+            DestroyWindow(h);
+        }
     }
 }
