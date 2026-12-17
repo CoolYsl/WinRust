@@ -66,6 +66,7 @@ fn virt() -> (i32, i32, i32, i32) {
 }
 
 const THUMB: i32 = 96;
+const GROUP_HEAD_PAD: i32 = 20; // top padding of the grouped icon view's pictures, so its 36 px date heading clears them
 const WM_THUMB: u32 = WM_APP + 2; // worker -> UI: wp = Box<(era, row, HBITMAP)>
 static GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); // bumped on every new listing; stale thumbnails are dropped
 const WM_GO: u32 = WM_APP + 1; // address bar: Enter (wp 13) / Esc (wp 27)
@@ -95,9 +96,9 @@ impl Hist {
 
 // list: the active list (details / plain icon view, or glist when grouped icons are on); main_list: the virtual list;
 // glist: the grouped icon view (non-virtual, so the system list view can draw and fold its date groups)
-struct State { list: HWND, main_list: HWND, glist: HWND, grouped_icons: bool, collapsed: u8, hidden: [Vec<Row>; 8], tab: HWND, edit: HWND, dir: PathBuf, rows: Vec<Row>, thumbs: bool, himl: isize, tabs: Vec<PathBuf>, active: usize, hist: Hist }
+struct State { list: HWND, main_list: HWND, glist: HWND, grouped_icons: bool, collapsed: u8, hidden: [Vec<Row>; 8], tab: HWND, edit: HWND, dir: PathBuf, rows: Vec<Row>, thumbs: bool, himl: isize, ghiml: isize, tabs: Vec<PathBuf>, active: usize, hist: Hist }
 thread_local! {
-    static ST: RefCell<State> = const { RefCell::new(State { list: 0 as _, main_list: 0 as _, glist: 0 as _, grouped_icons: false, collapsed: 0, hidden: [const { Vec::new() }; 8], tab: 0 as _, edit: 0 as _, dir: PathBuf::new(), rows: vec![], thumbs: false, himl: 0, tabs: vec![], active: 0, hist: Hist { v: vec![], pos: 0 } }) };
+    static ST: RefCell<State> = const { RefCell::new(State { list: 0 as _, main_list: 0 as _, glist: 0 as _, grouped_icons: false, collapsed: 0, hidden: [const { Vec::new() }; 8], tab: 0 as _, edit: 0 as _, dir: PathBuf::new(), rows: vec![], thumbs: false, himl: 0, ghiml: 0, tabs: vec![], active: 0, hist: Hist { v: vec![], pos: 0 } }) };
 }
 static SORT_COL: AtomicUsize = AtomicUsize::new(0); // 0 name, 1 size, 2 modified
 static SORT_ASC: AtomicBool = AtomicBool::new(true);
@@ -452,7 +453,8 @@ mod sh {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             for (era, row, path) in rx {
                 if era != super::GEN.load(std::sync::atomic::Ordering::Relaxed) { continue; }
-                let Ok(f) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(&path).as_ptr()), None) else { continue };
+                let norm = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
+                let Ok(f) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(&norm).as_ptr()), None) else { continue };
                 let Ok(bmp) = f.GetImage(SIZE { cx: super::THUMB, cy: super::THUMB }, SIIGBF_BIGGERSIZEOK) else { continue };
                 let padded = pad(bmp.0);
                 windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _);
@@ -490,6 +492,28 @@ mod sh {
             let (dc, sdc) = (CreateCompatibleDC(std::ptr::null_mut()), CreateCompatibleDC(std::ptr::null_mut()));
             let (o1, o2) = (SelectObject(dc, dst), SelectObject(sdc, src as _));
             BitBlt(dc, (t - bm.bmWidth) / 2, (t - bm.bmHeight) / 2, bm.bmWidth, bm.bmHeight, sdc, 0, 0, SRCCOPY);
+            SelectObject(dc, o1); SelectObject(sdc, o2);
+            DeleteDC(dc); DeleteDC(sdc);
+            dst
+        }
+    }
+
+    /// Like `pad`, but for the grouped icon view: places the THUMB x THUMB `src` at the bottom of a THUMB x
+    /// (THUMB + top) bitmap, leaving `top` transparent pixels above it for the taller date heading.
+    pub unsafe fn pad_group(src: *mut c_void) -> *mut c_void {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        unsafe {
+            let (t, top) = (super::THUMB, super::ui::sc(super::GROUP_HEAD_PAD));
+            let mut bm: BITMAP = std::mem::zeroed();
+            GetObjectW(src as _, size_of::<BITMAP>() as i32, &mut bm as *mut _ as _);
+            let mut bi: BITMAPINFO = std::mem::zeroed();
+            bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: t, biHeight: -(t + top), biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
+            let mut bits = std::ptr::null_mut();
+            let dst = CreateDIBSection(std::ptr::null_mut(), &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            if dst.is_null() { return std::ptr::null_mut(); }
+            let (dc, sdc) = (CreateCompatibleDC(std::ptr::null_mut()), CreateCompatibleDC(std::ptr::null_mut()));
+            let (o1, o2) = (SelectObject(dc, dst), SelectObject(sdc, src as _));
+            BitBlt(dc, (t - bm.bmWidth) / 2, top + (t - bm.bmHeight) / 2, bm.bmWidth, bm.bmHeight, sdc, 0, 0, SRCCOPY);
             SelectObject(dc, o1); SelectObject(sdc, o2);
             DeleteDC(dc); DeleteDC(sdc);
             dst
@@ -1795,9 +1819,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             }
             WM_THUMB => {
                 let (era, row, bmp) = *Box::from_raw(wp as *mut (u32, usize, isize));
-                let (list, himl, grouped) = ST.with_borrow(|st| (st.list, st.himl, st.grouped_icons));
+                let (list, himl, ghiml, grouped) = ST.with_borrow(|st| (st.list, st.himl, st.ghiml, st.grouped_icons));
                 if era == GEN.load(std::sync::atomic::Ordering::Relaxed) {
                     let idx = ImageList_Add(himl as _, bmp as _, ptr::null_mut());
+                    // the grouped icon view has its own taller image list, which leaves room above the picture for the heading
+                    let gidx = if grouped && ghiml != 0 {
+                        let gb = sh::pad_group(bmp as _);
+                        let i = if gb.is_null() { -1 } else { ImageList_Add(ghiml as _, gb as _, ptr::null_mut()) };
+                        if !gb.is_null() { windows_sys::Win32::Graphics::Gdi::DeleteObject(gb as _); }
+                        i
+                    } else { -1 };
                     let ok = idx >= 0 && ST.with_borrow_mut(|st| st.rows.get_mut(row).map(|r| r.thumb = idx).is_some());
                     if ok {
                         if grouped {
@@ -1805,8 +1836,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             let mut it: LVITEMW = std::mem::zeroed();
                             it.mask = LVIF_IMAGE;
                             it.iItem = row as i32;
-                            it.iImage = idx;
-                            put(list, LVM_SETITEMW, 0, &it as *const _ as isize);
+                            it.iImage = if gidx >= 0 { gidx } else { I_IMAGENONE };
+                            put(list, LVM_SETITEMW, row, &it as *const _ as isize);
                             put(list, LVM_REDRAWITEMS, row, row as isize);
                             InvalidateRect(list, ptr::null(), 0);
                         } else {

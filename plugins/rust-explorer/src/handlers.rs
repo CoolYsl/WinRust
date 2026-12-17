@@ -21,6 +21,7 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
         }
         let view = if desk() { LVS_ICON | WS_CLIPCHILDREN } else { LVS_REPORT };
         let mut glist: HWND = ptr::null_mut();
+        let mut ghiml: isize = 0;
         let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | view | if desk() { 0 } else { LVS_OWNERDATA } | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
         put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
         let mut fi: SHFILEINFOW = std::mem::zeroed();
@@ -59,12 +60,15 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             // system's own groups; it is shown instead of `list` while the folder is grouped by date in the icon view
             glist = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | LVS_ICON | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
             put(glist, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
-            put(glist, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl as isize);
+            // own image list with `GROUP_HEAD_PAD` blank pixels above each picture (see pad_group)
+            let gl = ImageList_Create(THUMB, THUMB + ui::sc(GROUP_HEAD_PAD), ILC_COLOR32, 64, 64);
+            ghiml = gl as isize;
+            put(glist, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, gl as isize);
             ui::style_browser_list(glist, edit);
             if single_click() { put(glist, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_ONECLICKACTIVATE as usize, LVS_EX_ONECLICKACTIVATE as isize); }
             preview::attach(glist);
         }
-        ST.with_borrow_mut(|st| { st.list = list; st.main_list = list; st.glist = glist; st.tab = tab; st.edit = edit; st.tabs = vec![PathBuf::new()]; });
+        ST.with_borrow_mut(|st| { st.list = list; st.main_list = list; st.glist = glist; st.ghiml = ghiml; st.tab = tab; st.edit = edit; st.tabs = vec![PathBuf::new()]; });
         if !desk() { ui::place_edit(tab); }
         let _ = sh::register_drop(list as _, h as isize);
         if !glist.is_null() { let _ = sh::register_drop(glist as _, h as isize); }
