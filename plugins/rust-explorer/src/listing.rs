@@ -213,6 +213,31 @@ pub(super) fn toggle_collapse(h: HWND, b: usize) {
     }
 }
 
+/// Folds or unfolds a date group in the grouped icon list: the list view's own group is collapsed or expanded, and
+/// `State.collapsed` follows so the other view and a reload agree with it.
+pub(super) fn toggle_icon_group(list: HWND, b: usize) {
+    if b >= 8 { return; }
+    let folded = ST.with_borrow_mut(|st| {
+        let bit = 1u8 << b;
+        let fold = st.collapsed & bit == 0;
+        if fold { st.collapsed |= bit; } else { st.collapsed &= !bit; }
+        fold
+    });
+    unsafe {
+        let mut g: LVGROUP = std::mem::zeroed();
+        g.cbSize = size_of::<LVGROUP>() as u32;
+        g.mask = LVGF_STATE;
+        g.iGroupId = b as i32 + 1;
+        g.stateMask = LVGS_COLLAPSED;
+        g.state = LVGS_COLLAPSIBLE | if folded { LVGS_COLLAPSED } else { 0 };
+        put(list, LVM_SETGROUPINFO, b + 1, &g as *const _ as isize);
+        let mut none: LVITEMW = std::mem::zeroed();
+        none.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+        put(list, LVM_SETITEMSTATE, usize::MAX, &none as *const _ as isize); // a heading click is not a file selection
+        InvalidateRect(list, ptr::null(), 0);
+    }
+}
+
 /// Sorts the rows for a column click, keeping folded groups folded and the rows of folded groups in the sort.
 pub(super) fn sort_and_regroup(st: &mut State, col: usize, asc: bool) -> usize {
     for v in st.hidden.iter_mut() { st.rows.append(v); }
