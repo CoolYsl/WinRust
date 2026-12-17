@@ -245,7 +245,9 @@ pub(crate) unsafe fn thumb_spacing(list: HWND) {
             st.labels.resize(n, String::new());
         }
     });
-    let cy = THUMB + line_h * 2 + sc(6);
+    // the grouped icon view's pictures carry extra top padding for its date heading rows
+    let pad = if ST.with(|c| c.try_borrow().is_ok_and(|st| st.glist == list)) { sc(GROUP_HEAD_PAD) } else { 0 };
+    let cy = THUMB + pad + line_h * 2 + sc(6);
     let want = ((cy as isize) << 16) | cx as isize;
     if put(list, LVM_GETITEMSPACING, 0, 0) != want { put(list, LVM_SETICONSPACING, 0, want); }
 }
@@ -481,18 +483,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             if hdr {
                 // a date heading: a chevron (folded / unfolded) and its name in the accent colour, never highlighted
                 let folded = ST.with_borrow(|st| (st.collapsed >> (grp.clamp(0, 7) as u8)) & 1 != 0);
-                if ROWHOT.get() == i as isize { fill(dc, rc(0, r.top, cr.right, r.bottom), mix(listbg(), pal().text, 0.055), 0); }
-                let x0 = r.left + sc(14);
-                SetBkMode(dc, TRANSPARENT as i32);
-                let glyph = font(11, 400, winrust_common::style::icon_face()) as HFONT;
-                let ofg = SelectObject(dc, glyph);
-                text(dc, if folded { "\u{E76C}" } else { "\u{E70D}" }, rc(x0, r.top + sc(7), x0 + sc(18), r.bottom), pal().dim, DT_LEFT);
-                SelectObject(dc, ofg);
-                DeleteObject(glyph);
-                let of = SelectObject(dc, list_fonts().0 as HFONT);
-                text(dc, &name[1..], rc(x0 + sc(20), r.top + sc(8), cr.right, r.bottom), pal().accent, DT_LEFT);
-                fill(dc, rc(sc(16), r.bottom - 1, cr.right - sc(16), r.bottom), pal().line, 0);
-                SelectObject(dc, of);
+                draw_group_heading(dc, rc(r.left, r.top, cr.right, r.bottom), &name[1..], folded, ROWHOT.get() == i as isize);
                 return CDRF_SKIPDEFAULT as isize;
             }
             let sel = SendMessageW(list, LVM_GETITEMSTATE, i, (LVIS_SELECTED | LVIS_DROPHILITED) as isize) as u32 & (LVIS_SELECTED | LVIS_DROPHILITED) != 0; // or a drag is over it
@@ -547,12 +538,14 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
 }
 
 /// The grouped icon view is the system list view with real groups; its date headings sit in a band at the top of each
-/// group. Returns each present heading as (bucket, band rect, folded), reading the real layout from the list.
+/// group. Returns each present heading as (bucket, heading row rect, folded): the row is drawn as tall as the details
+/// view's heading rows (ROW_H) over the band and the blank strip above the icons, never past the next heading.
 unsafe fn icon_heading_bands(list: HWND) -> Vec<(usize, RECT, bool)> {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
     let mut header_h = HDR_H.get();
-    let mut found: Vec<(usize, i32, bool, Option<i32>)> = Vec::new();
+    let fallback = if header_h > 0 { header_h } else { sc(26) };
+    let mut found: Vec<(usize, i32, bool, i32)> = Vec::new(); // bucket, top, folded, band bottom
     for b in 0..8usize {
         let mut g: LVGROUP = std::mem::zeroed();
         g.cbSize = size_of::<LVGROUP>() as u32;
@@ -572,14 +565,21 @@ unsafe fn icon_heading_bands(list: HWND) -> Vec<(usize, RECT, bool)> {
                 header_h = ir.top - r.top;
             }
         }
-        found.push((b, r.top, folded, item_top));
+        let bottom = item_top.unwrap_or(r.top + fallback);
+        if bottom > r.top { found.push((b, r.top, folded, bottom)); }
     }
     if header_h <= 0 { header_h = sc(26); }
     HDR_H.set(header_h);
-    found.into_iter().filter_map(|(b, top, folded, item_top)| {
-        let bottom = item_top.unwrap_or(top + header_h);
-        (bottom > top).then(|| (b, rc(0, top, cr.right, bottom), folded))
-    }).collect()
+    found.sort_by_key(|f| f.1);
+    let mut out = Vec::with_capacity(found.len());
+    for i in 0..found.len() {
+        let (b, top, folded, natural) = found[i];
+        let limit = found.get(i + 1).map_or(cr.bottom, |n| n.1).min(cr.bottom);
+        let want = if folded { natural } else { top + sc(ROW_H) };
+        let bottom = want.min(limit).max(natural.min(limit));
+        if bottom > top { out.push((b, rc(0, top, cr.right, bottom), folded)); }
+    }
+    out
 }
 
 /// Bucket of the date heading at client point (x, y) of the grouped icon list, if any.
@@ -587,23 +587,28 @@ unsafe fn heading_at(list: HWND, x: i32, y: i32) -> Option<usize> {
     icon_heading_bands(list).into_iter().find(|(_, band, _)| y >= band.top && y < band.bottom && x < band.right).map(|(b, _, _)| b)
 }
 
-/// Paints a date heading in the details view's style (chevron, accent name, hairline) over `band`, in the band's own height.
-unsafe fn paint_group_heading(dc: HDC, band: RECT, title: &str, folded: bool, hot: bool) {
+/// Paints a date heading in one style for both views: a chevron (folded / unfolded), the title in the accent colour,
+/// a hairline underneath and the soft hover tint; the chevron and title sit exactly like the details view's rows.
+unsafe fn draw_group_heading(dc: HDC, area: RECT, title: &str, folded: bool, hot: bool) {
     let bg = listbg();
     let b = CreateSolidBrush(bg);
-    FillRect(dc, &band, b);
+    FillRect(dc, &area, b);
     DeleteObject(b);
-    if hot { fill(dc, band, mix(bg, pal().text, 0.055), 0); }
-    let x0 = band.left + sc(14);
+    if hot { fill(dc, area, mix(bg, pal().text, 0.055), 0); }
+    SetBkMode(dc, TRANSPARENT as i32);
+    let x0 = area.left + sc(14);
+    // the details rows and the unfolded bands are ROW_H tall; a folded band is only as tall as its native strip,
+    // so its chevron and title are centred in it instead of using the ROW_H offsets (which would clip the title)
+    let (ay, ty) = if area.bottom - area.top < sc(ROW_H) { (area.top, area.top) } else { (area.top + sc(7), area.top + sc(8)) };
     let glyph = font(11, 400, winrust_common::style::icon_face()) as HFONT;
     let ofg = SelectObject(dc, glyph);
-    text(dc, if folded { "\u{E76C}" } else { "\u{E70D}" }, rc(x0, band.top, x0 + sc(18), band.bottom), pal().dim, DT_LEFT);
+    text(dc, if folded { "\u{E76C}" } else { "\u{E70D}" }, rc(x0, ay, x0 + sc(18), area.bottom), pal().dim, DT_LEFT);
     SelectObject(dc, ofg);
     DeleteObject(glyph);
     let of = SelectObject(dc, list_fonts().0 as HFONT);
-    text(dc, title, rc(x0 + sc(20), band.top, band.right, band.bottom), pal().accent, DT_LEFT);
+    text(dc, title, rc(x0 + sc(20), ty, area.right, area.bottom), pal().accent, DT_LEFT);
     SelectObject(dc, of);
-    fill(dc, rc(band.left + sc(16), band.bottom - 1, band.right - sc(16), band.bottom), pal().line, 0);
+    fill(dc, rc(area.left + sc(16), area.bottom - 1, area.right - sc(16), area.bottom), pal().line, 0);
 }
 
 /// Custom draw of the grouped icon list: the list paints groups and items; its date headings are painted over in the
@@ -616,7 +621,7 @@ unsafe fn grouped_icons_draw(lp: LPARAM) -> LRESULT {
             let (list, dc) = (cd.nmcd.hdr.hwndFrom, cd.nmcd.hdc);
             let hot = HDRHOT.get();
             for (b, band, folded) in icon_heading_bands(list) {
-                paint_group_heading(dc, band, bucket_name(b), folded, hot == b as isize);
+                draw_group_heading(dc, band, bucket_name(b), folded, hot == b as isize);
             }
             CDRF_DODEFAULT as isize
         }

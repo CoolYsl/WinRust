@@ -230,8 +230,11 @@ pub(super) fn local_search(dir: &Path, q: &str) -> (Vec<Row>, bool, bool) {
 /// Drops all thumbnails and invalidates in-flight ones; call whenever the rows are replaced.
 pub(super) fn reset_thumbs() {
     GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let himl = ST.with_borrow(|st| st.himl);
-    unsafe { ImageList_Remove(himl as _, -1) };
+    let (himl, ghiml) = ST.with_borrow(|st| (st.himl, st.ghiml));
+    unsafe {
+        ImageList_Remove(himl as _, -1);
+        if ghiml != 0 { ImageList_Remove(ghiml as _, -1); }
+    }
 }
 
 /// Bytes under `p`, not following junctions or symlinks (they point elsewhere, often back up the tree); stops when `stale`.
