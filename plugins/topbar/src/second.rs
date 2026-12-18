@@ -561,7 +561,7 @@ unsafe fn button_cx(hwnd: HWND, i: i32) -> Option<i32> {
     }
     let list = shown(hwnd);
     let slot = list.iter().position(|&x| x as i32 == i)?;
-    let (sx, sw) = *slots(r.right, &list).get(slot)?;
+    let (sx, sw) = *slots(r.right, &list, icons(hwnd).len()).get(slot)?;
     Some(b.left + sx + sw / 2)
 }
 
@@ -573,8 +573,9 @@ unsafe fn right_click(hwnd: HWND, x: i32) {
     let top = at_top();
     match h {
         NONE => {
-            fly::context_menu(0);
-            fly::move_menu(b.left + x, b, top);
+            let cx = b.left + x;
+            fly::context_menu(cx);
+            fly::move_menu(cx, b, top);
         }
         CHEV => choose(hwnd),
         CLOCK => {
