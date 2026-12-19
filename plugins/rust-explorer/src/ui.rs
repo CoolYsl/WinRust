@@ -35,6 +35,7 @@ const PLUS: i32 = 7;
 const MORE: i32 = 8; // the folder menu
 const NEW: i32 = 9; // the New button with its drop-down
 const SCOPE: i32 = 20; // search scope chip inside the address pill
+const SIDE: i32 = 16; // the details pane on / off
 const CMD: i32 = 10; // + 0..5: cut, copy, paste, rename, delete (Windows 11 command buttons)
 const CMD_GLYPHS: [&str; 5] = ["\u{E8C6}", "\u{E8C8}", "\u{E77F}", "\u{E8AC}", "\u{E74D}"];
 const TAB: i32 = 100; // + index
@@ -127,7 +128,7 @@ fn now() -> u64 { unsafe { GetTickCount64() } }
 
 fn ease(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
 
-fn mix(a: u32, b: u32, t: f32) -> u32 {
+pub(crate) fn mix(a: u32, b: u32, t: f32) -> u32 {
     let ch = |s: u32| {
         let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);
         (x + (y - x) * t) as u32
@@ -158,6 +159,17 @@ fn press_t(key: i32) -> f32 {
     BUSY.set(true);
     (1.0 - t) * (1.0 - t)
 }
+
+/// Starts a paint pass of another child window that shares the hover / press easing (details pane).
+pub(crate) fn frame_begin() { BUSY.set(false); }
+/// Ends such a pass: another frame while something still eases.
+pub(crate) fn frame_end(h: HWND) { unsafe { if BUSY.get() { SetTimer(h, 4, 16, None); } else { KillTimer(h, 4); } } }
+/// Flashes `key` like a toolbar button click (the press easing).
+pub(crate) fn press(key: i32) { PRESS.set((key, now())); }
+/// Eased hover (0..1) of an element of another child window sharing this easing.
+pub(crate) fn hover_amt(key: i32, on: bool) -> f32 { hv(key, on) }
+/// Press flash (1..0) of such an element.
+pub(crate) fn press_amt(key: i32) -> f32 { press_t(key) }
 
 pub fn font(px: i32, weight: i32, face: &str) -> isize {
     unsafe { CreateFontW(-sc(px), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, w(face).as_ptr()) as isize }
@@ -1562,7 +1574,7 @@ unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
 
 // ---------- layout and hit testing ----------
 
-struct Layout { tabs: Vec<RECT>, close: Vec<RECT>, plus: RECT, back: RECT, fwd: RECT, up: RECT, reload: RECT, new: RECT, pill: RECT, search: RECT, view: RECT, more: RECT, cmds: Vec<RECT> }
+struct Layout { tabs: Vec<RECT>, close: Vec<RECT>, plus: RECT, back: RECT, fwd: RECT, up: RECT, reload: RECT, new: RECT, pill: RECT, search: RECT, view: RECT, side: RECT, more: RECT, cmds: Vec<RECT> }
 
 fn rc(l: i32, t: i32, r: i32, b: i32) -> RECT { RECT { left: l, top: t, right: r, bottom: b } }
 
@@ -1597,8 +1609,11 @@ fn layout(cw: i32, n: usize) -> Layout {
     let plus = rc(px, ty0 + sc(2), px + sc(26), ty1 - sc(2));
     let (by0, by1, bs) = (sc(44), sc(80), sc(36));
     let btn = |i: i32| rc(sc(12) + i * (bs + sc(4)), by0, sc(12) + i * (bs + sc(4)) + bs, by1);
+    // the right-hand buttons: the details pane toggle sits between View and the folder menu, so the address pill
+    // (which ends where Search begins) gets shorter by its width
     let more = rc(cw - sc(12) - bs, by0, cw - sc(12), by1);
-    let view = rc(more.left - sc(4) - bs, by0, more.left - sc(4), by1);
+    let side = rc(more.left - sc(4) - bs, by0, more.left - sc(4), by1);
+    let view = rc(side.left - sc(4) - bs, by0, side.left - sc(4), by1);
     let search = rc(view.left - sc(4) - bs, by0, view.left - sc(4), by1);
     let reload = btn(3);
     let (can_new, drives) = ST.with(|s| s.try_borrow().map_or((false, false), |s| (can_create(&s.dir), this_pc(&s.dir))));
@@ -1609,7 +1624,7 @@ fn layout(cw: i32, n: usize) -> Layout {
         (0..5).map(|i| { let l = start + i * (bs + sc(4)); rc(l, by0, l + bs, by1) }).collect()
     } else { vec![] };
     let pill = rc(cmds.last().map_or(start, |r| r.right + sc(8)), by0, search.left - sc(8), by1);
-    Layout { tabs, close, plus, back: btn(0), fwd: btn(1), up: btn(2), reload, new, pill, search, view, more, cmds }
+    Layout { tabs, close, plus, back: btn(0), fwd: btn(1), up: btn(2), reload, new, pill, search, view, side, more, cmds }
 }
 
 fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
@@ -1625,7 +1640,7 @@ pub unsafe fn tab_at(chrome: HWND, x: i32, y: i32) -> Option<usize> {
 fn hit(l: &Layout, x: i32, y: i32) -> i32 {
     for (i, c) in l.close.iter().enumerate() { if inside(c, x, y) && l.tabs.len() > 1 { return CLOSE + i as i32; } }
     for (i, t) in l.tabs.iter().enumerate() { if inside(t, x, y) { return TAB + i as i32; } }
-    for (k, r) in [(BACK, &l.back), (FWD, &l.fwd), (UP, &l.up), (RELOAD, &l.reload), (NEW, &l.new), (SEARCH, &l.search), (VIEW, &l.view), (MORE, &l.more), (PLUS, &l.plus)] {
+    for (k, r) in [(BACK, &l.back), (FWD, &l.fwd), (UP, &l.up), (RELOAD, &l.reload), (NEW, &l.new), (SEARCH, &l.search), (VIEW, &l.view), (SIDE, &l.side), (MORE, &l.more), (PLUS, &l.plus)] {
         if inside(r, x, y) { return k; }
     }
     for (i, r) in l.cmds.iter().enumerate() { if inside(r, x, y) { return CMD + i as i32; } }
@@ -1723,7 +1738,7 @@ pub(crate) unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
 }
 
 /// A rounded highlight that eases in on hover and flashes in the accent colour on click; `base` is what it sits on.
-unsafe fn glow(dc: HDC, key: i32, r: RECT, base: u32, to: u32, rad: i32, on: bool) {
+pub(crate) unsafe fn glow(dc: HDC, key: i32, r: RECT, base: u32, to: u32, rad: i32, on: bool) {
     let (t, p) = (hv(key, on), press_t(key));
     if t > 0.01 || p > 0.0 { fill(dc, r, mix(mix(base, to, t), pal().accent, 0.45 * p), rad); }
 }
@@ -1775,6 +1790,12 @@ unsafe fn paint_chrome(hwnd: HWND) {
         if enabled { glow(dc, k, r, pal().bg, pal().hover, sc(8), hot == k); }
         text(dc, g, r, if enabled { pal().text } else { off() }, DT_CENTER);
     }
+    // the details pane toggle: lit while the pane is shown
+    let side_on = crate::details::enabled();
+    let side_base = if side_on { mix(pal().bg, pal().accent, 0.16) } else { pal().bg };
+    if side_on { fill(dc, l.side, side_base, sc(8)); }
+    glow(dc, SIDE, l.side, side_base, pal().hover, sc(8), hot == SIDE);
+    text(dc, "\u{E946}", l.side, if side_on { pal().accent } else { pal().text }, DT_CENTER);
 
     // New button with its drop-down chevron
     if l.new.right > l.new.left {
@@ -1980,6 +2001,7 @@ fn tip_text(k: i32) -> &'static str {
         },
         MORE => t!("Меню папки", "Folder menu", ja: "フォルダー メニュー", pt: "Menu da pasta", zh: "文件夹菜单", es: "Menú de carpeta", de: "Ordner-Menü", fr: "Menu du dossier", tr: "Klasör menüsü", tw: "資料夾功能表"),
         SCOPE => t!("Область поиска (нажмите для смены)", "Search scope (click to switch)", ja: "検索範囲（クリックして切替）", pt: "Escopo da pesquisa (clique para alternar)", zh: "搜索范围（点击切换）", es: "Ámbito de búsqueda (clic para cambiar)", de: "Suchbereich (Klick zum Wechseln)", fr: "Portée de recherche (cliquer pour changer)", tr: "Arama kapsamı (değiştirmek için tıkla)", tw: "搜尋範圍（點擊切換）", ko: "검색 범위 (클릭하여 전환)"),
+        SIDE => t!("Панель сведений", "Details pane", ja: "詳細ウィンドウ", pt: "Painel de detalhes", zh: "详细信息窗格", es: "Panel de detalles", de: "Detailbereich", fr: "Volet Détails", tr: "Ayrıntılar bölmesi", tw: "詳細資料窗格"),
         PLUS => t!("Новая вкладка", "New tab", ja: "新しいタブ", pt: "Nova guia", zh: "新建标签页", es: "Nueva pestaña", de: "Neuer Tab", fr: "Nouvel onglet", tr: "Yeni sekme", tw: "新增分頁"),
         k if (CMD..CMD + 5).contains(&k) => [
             t!("Вырезать", "Cut", ja: "切り取り", pt: "Recortar", zh: "剪切", es: "Cortar", de: "Ausschneiden", fr: "Couper"),
@@ -1996,7 +2018,7 @@ fn tip_text(k: i32) -> &'static str {
 fn key_rect(l: &Layout, k: i32) -> Option<RECT> {
     match k {
         BACK => Some(l.back), FWD => Some(l.fwd), UP => Some(l.up), RELOAD => Some(l.reload), NEW => Some(l.new),
-        SEARCH => Some(l.search), VIEW => Some(l.view), MORE => Some(l.more), PLUS => Some(l.plus),
+        SEARCH => Some(l.search), VIEW => Some(l.view), SIDE => Some(l.side), MORE => Some(l.more), PLUS => Some(l.plus),
         SCOPE => { let r = SCOPE_RECT.get(); (r.right > r.left).then_some(r) }
         k if (CMD..CMD + 5).contains(&k) => l.cmds.get((k - CMD) as usize).copied(),
         _ => None,
@@ -2144,7 +2166,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             PRESS.set((k, now()));
             InvalidateRect(h, ptr::null(), 0);
             let (act, idx) = match k {
-                k if (CMD..CMD + 5).contains(&k) => (k as usize - CMD as usize + 10, 0), NEW => (24, 0), BACK => (4, 0), FWD => (5, 0), UP => (6, 0), RELOAD => (7, 0), SEARCH => (9, 0), VIEW => (8, 0), MORE => (23, 0), SCOPE => (25, 0), PLUS => (3, 0),
+                k if (CMD..CMD + 5).contains(&k) => (k as usize - CMD as usize + 10, 0), NEW => (24, 0), BACK => (4, 0), FWD => (5, 0), UP => (6, 0), RELOAD => (7, 0), SEARCH => (9, 0), VIEW => (8, 0), MORE => (23, 0), SCOPE => (25, 0), SIDE => (26, 0), PLUS => (3, 0),
                 k if k >= CLOSE => (2, (k - CLOSE) as isize),
                 k => (if m == WM_MBUTTONDOWN { 2 } else { 1 }, (k - TAB) as isize), // middle click on a tab closes it
             };
@@ -2431,7 +2453,7 @@ fn own_icon(root: &[u16]) -> i32 {
 }
 
 /// System image-list index of a stock icon; -1 = none.
-fn stock_icon(id: SHSTOCKICONID) -> i32 {
+pub(super) fn stock_icon(id: SHSTOCKICONID) -> i32 {
     let mut info = SHSTOCKICONINFO { cbSize: size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
     if unsafe { SHGetStockIconInfo(id, SHGSI_SYSICONINDEX, &mut info) } >= 0 { info.iSysImageIndex } else { -1 }
 }
@@ -2453,6 +2475,11 @@ pub fn drive_rows() -> Vec<Row> {
     DRIVES.with_borrow(|drives| drives.iter().map(|d| {
         Row { name: d.root.clone(), dir: true, size: 0, time: 0, icon: drive_icon(d), thumb: -1, hdr: false, grp: -1 }
     }).collect())
+}
+
+/// Title, kind and (free, total) bytes of the drive with root `root`, from the last drive_inventory.
+pub(super) fn drive_info(root: &str) -> Option<(String, &'static str, Option<(u64, u64)>)> {
+    DRIVES.with_borrow(|drives| drives.iter().find(|d| d.root == root).map(|d| (d.title.clone(), d.kind, d.cap)))
 }
 
 pub fn drive_text(root: &str, column: i32) -> String {
@@ -2529,7 +2556,9 @@ unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
     }
     let h = (ch - top - status).max(0);
     let lx = nw + sc(LIST_MARGIN);
-    let new_list_w = (cw - lx).max(0);
+    let side = crate::details::window();
+    let dw = crate::details::pane_w((cw - sc(LIST_MARGIN)).max(0), nw);
+    let new_list_w = (cw - lx - dw).max(0);
     let new_client_w = (new_list_w - nc_w).max(0);
     let live = NAV_DRAG.get().is_some() || NAV_ANIM_ON.get();
     if live && NAV_LAST_NW.replace(nw) == nw {
@@ -2543,10 +2572,13 @@ unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
     if live && !active_list.is_null() { SendMessageW(active_list, WM_SETREDRAW, 0, 0); }
     if !main_list.is_null() && new_client_w < old_client_w { fit_browser_columns_w(main_list, new_client_w); }
     let list_flags = SWP_NOZORDER | SWP_NOACTIVATE | if live { SWP_NOCOPYBITS } else { 0 };
-    let count = 1 + (!main_list.is_null() as i32) + (!glist.is_null() as i32);
+    let count = 1 + (!main_list.is_null() as i32) + (!glist.is_null() as i32) + (!side.is_null() as i32);
     let mut hdwp = BeginDeferWindowPos(count);
     if !hdwp.is_null() {
         hdwp = DeferWindowPos(hdwp, nav, ptr::null_mut(), 0, top, nw, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        if !hdwp.is_null() && !side.is_null() {
+            hdwp = DeferWindowPos(hdwp, side, ptr::null_mut(), cw - dw, top, dw, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         if !hdwp.is_null() && !main_list.is_null() {
             hdwp = DeferWindowPos(hdwp, main_list, ptr::null_mut(), lx, top, new_list_w, h, list_flags);
         }
@@ -2556,6 +2588,7 @@ unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
         if !hdwp.is_null() { EndDeferWindowPos(hdwp); }
     } else {
         MoveWindow(nav, 0, top, nw, h, 1);
+        if !side.is_null() { MoveWindow(side, cw - dw, top, dw, h, 1); }
         if !main_list.is_null() { MoveWindow(main_list, lx, top, new_list_w, h, 1); }
         if !glist.is_null() { MoveWindow(glist, lx, top, new_list_w, h, 1); }
     }
@@ -3127,6 +3160,7 @@ mod tip_tests {
         assert_eq!(tip_text(NEW), "Создать");
         assert_eq!(tip_text(SEARCH), "Поиск");
         assert_eq!(tip_text(VIEW), "Крупные значки");
+        assert_eq!(tip_text(SIDE), "Панель сведений");
         assert_eq!(tip_text(MORE), "Меню папки");
         assert_eq!(tip_text(PLUS), "Новая вкладка");
         assert_eq!(tip_text(CMD), "Вырезать");

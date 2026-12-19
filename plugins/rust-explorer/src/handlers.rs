@@ -73,6 +73,7 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             preview::attach(glist);
         }
         ST.with_borrow_mut(|st| { st.list = list; st.main_list = list; st.glist = glist; st.ghiml = ghiml; st.tab = tab; st.edit = edit; st.tabs = vec![Tab::new(PathBuf::new())]; });
+        if !desk() { details::init(h); }
         if !desk() { ui::place_edit(tab); }
         clipcue::listen(h); // cut / copied files wait with a cue (#681)
         let _ = sh::register_drop(list as _, h as isize);
@@ -150,6 +151,7 @@ pub(super) unsafe fn on_ui(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 }
                 unsafe { InvalidateRect(tab, ptr::null(), 0); }
             }
+            26 => details::toggle(h), // the toolbar's details pane button
             21 => { if let Some(p) = ui::crumb_path(lp as usize) { load(h, p); } } // a part of the path in the address pill
             _ => {}
         }
@@ -218,7 +220,7 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                     if hdr { return 1; }
                 }
             }
-            LVN_ITEMCHANGED | LVN_ODSTATECHANGED => { ui::status_dirty(h); if desk() { desk_alpha::request_render(list); } }
+            LVN_ITEMCHANGED | LVN_ODSTATECHANGED => { ui::status_dirty(h); details::refresh(); if desk() { desk_alpha::request_render(list); } }
             // typing a letter jumps to the next row that starts with it (#81): a virtual list asks us to search
             LVN_ODFINDITEMW if nm.hwndFrom == list => {
                 let f = &*(lp as *const NMLVFINDITEMW);

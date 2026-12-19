@@ -232,6 +232,7 @@ pub(super) fn toggle_collapse(h: HWND, b: usize) {
         put(list, LVM_SETITEMCOUNT, n, 2); // LVSICF_NOSCROLL
         InvalidateRect(list, ptr::null(), 0);
         ui::status_dirty(h);
+        details::refresh();
     }
 }
 
@@ -257,6 +258,7 @@ pub(super) fn toggle_icon_group(list: HWND, b: usize) {
         none.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
         put(list, LVM_SETITEMSTATE, usize::MAX, &none as *const _ as isize); // a heading click is not a file selection
         InvalidateRect(list, ptr::null(), 0);
+        details::refresh();
     }
 }
 
@@ -581,6 +583,7 @@ pub(super) fn load(h: HWND, dir: PathBuf) {
         let names: Vec<String> = ST.with_borrow(|st| st.rows.iter().chain(st.hidden.iter().flatten()).filter(|r| r.dir && !r.hdr && r.size == SIZE_UNKNOWN).map(|r| r.name.clone()).collect());
         if !names.is_empty() { folder_sizes(h, dir, names); }
     }
+    if !desk() { details::refresh(); } // a new folder or a new selection: the details pane follows
 }
 
 /// The folder directly inside `dir` that leads to `from`; None when `from` is not below `dir`.

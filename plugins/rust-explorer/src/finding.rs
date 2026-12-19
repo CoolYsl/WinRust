@@ -326,6 +326,7 @@ fn prepare_search_list(h: HWND, q: &str, rows: Vec<Row>, title: &str, live: bool
     put(list, LVM_DELETEALLITEMS, 0, 0);
     put(list, LVM_SETITEMCOUNT, n, 0);
     unsafe { InvalidateRect(list, ptr::null(), 1) };
+    details::refresh();
 }
 
 fn start_local_search(h: HWND, root: PathBuf, q: String, where_: String) {
