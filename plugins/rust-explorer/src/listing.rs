@@ -565,3 +565,27 @@ pub(super) fn selected() -> (HWND, PathBuf, Vec<PathBuf>) {
         (st.list, st.dir.clone(), sel)
     })
 }
+
+/// Selects the rows whose full paths are in `paths` (as after a reload that cleared the selection) and scrolls the first
+/// into view: F5 keeps a renamed file selected on screen.
+pub(super) unsafe fn select_paths(paths: &[PathBuf]) {
+    let (list, hits) = ST.with_borrow(|st| {
+        let hits: Vec<usize> = st.rows.iter().enumerate()
+            .filter(|(_, r)| !r.hdr && paths.iter().any(|p| *p == st.dir.join(&r.name)))
+            .map(|(i, _)| i).collect();
+        (st.list, hits)
+    });
+    let Some(&first) = hits.first() else { return };
+    unsafe {
+        let mut none: LVITEMW = std::mem::zeroed();
+        none.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+        put(list, LVM_SETITEMSTATE, usize::MAX, &none as *const _ as isize);
+        for (n, &i) in hits.iter().enumerate() {
+            let mut it: LVITEMW = std::mem::zeroed();
+            it.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+            it.state = LVIS_SELECTED | if n == 0 { LVIS_FOCUSED } else { 0 };
+            put(list, LVM_SETITEMSTATE, i, &it as *const _ as isize);
+        }
+        put(list, LVM_ENSUREVISIBLE, first, 0);
+    }
+}
