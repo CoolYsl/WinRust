@@ -1245,6 +1245,7 @@ unsafe extern "system" fn tip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
     let f = font(12, 400, ui_face()) as HFONT;
     let of = SelectObject(dc, f);
     SetBkMode(dc, TRANSPARENT as i32);
+    SetTextColor(dc, pal().text); // the tip follows the current style, so its label stays readable in dark and light themes
     let mut tr = rc(sc(10), sc(5), r.right - sc(9), r.bottom - sc(5));
     TIPTEXT.with_borrow(|s| { DrawTextW(dc, w(s).as_ptr(), -1, &mut tr, DT_LEFT | DT_NOPREFIX | DT_WORDBREAK); });
     SelectObject(dc, of);
@@ -2318,5 +2319,29 @@ mod tip_tests {
         assert_eq!(box_of(key_rect(&l, CMD + 2)), box_of(l.cmds.get(2).copied()));
         assert_eq!(box_of(key_rect(&l, TAB)), None);
         assert_eq!(box_of(key_rect(&l, CMD + 5)), None);
+    }
+
+    /// WCAG 2.x relative luminance of a COLORREF (0x00BBGGRR).
+    fn luminance(c: u32) -> f64 {
+        let lin = |v: u32| {
+            let s = v as f64 / 255.0;
+            if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(c & 0xFF) + 0.7152 * lin((c >> 8) & 0xFF) + 0.0722 * lin((c >> 16) & 0xFF)
+    }
+
+    /// The tooltip paints its label with `pal().text` on `pal().bg`. That pair must stay legible in every style,
+    /// otherwise a fix for one theme (e.g. forcing white for dark mode) would break the light ones.
+    #[test]
+    fn tooltip_label_contrasts_with_its_background_in_every_theme() {
+        use winrust_common::style::{PALS, MAC_LIGHT};
+        let mut palettes: Vec<(String, u32, u32)> = PALS.iter().enumerate()
+            .map(|(i, p)| (format!("PALS[{i}]"), p.bg, p.text)).collect();
+        palettes.push(("MAC_LIGHT".into(), MAC_LIGHT.bg, MAC_LIGHT.text));
+        for (name, bg, text) in palettes {
+            let (a, b) = (luminance(bg), luminance(text));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(ratio >= 4.5, "{name}: tooltip text {text:#08X} on {bg:#08X} has only {ratio:.2}:1 contrast");
+        }
     }
 }
