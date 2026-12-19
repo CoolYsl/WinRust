@@ -193,6 +193,7 @@ pub(super) fn search(h: HWND, q: &str) {
     list_view(list, false);
     put(list, LVM_DELETEALLITEMS, 0, 0);
     put(list, LVM_SETITEMCOUNT, n, 0);
+    details::refresh();
 }
 
 /// The same keys typed in the other layout (QWERTY <-> ЙЦУКЕН): "сфкпщ" -> "cargo", "ljrevtyns" -> "документы".
