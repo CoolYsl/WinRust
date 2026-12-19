@@ -95,6 +95,8 @@ pub fn set_dpi(dpi: u32) {
 }
 
 pub fn sc(v: i32) -> i32 { (v as f32 * SCALE.get()).round() as i32 }
+/// The window's DPI scale factor (1.0 at 96 DPI).
+pub(crate) fn scale() -> f32 { SCALE.get() }
 
 fn now() -> u64 { unsafe { GetTickCount64() } }
 
@@ -1459,6 +1461,7 @@ thread_local! {
     static NAV_ANIM_ON: Cell<bool> = const { Cell::new(false) };
     static NAV_ANIM_T: Cell<u64> = const { Cell::new(0) };
     static NAV_LAST_NW: Cell<i32> = const { Cell::new(-1) };
+    static NAV_LAST_DW: Cell<i32> = const { Cell::new(-1) };
     static NAV_DRAG: Cell<Option<(i32, i32)>> = const { Cell::new(None) }; // (screen x at drag start, nav width px at drag start)
     static NAV_GRIP_HOT: Cell<bool> = const { Cell::new(false) };
 }
@@ -1467,6 +1470,11 @@ thread_local! {
 unsafe extern "system" {
     fn timeBeginPeriod(uPeriod: u32) -> u32;
     fn timeEndPeriod(uPeriod: u32) -> u32;
+}
+
+/// Raises the timer resolution while a drag runs, so its 8 ms layout timer ticks smoothly; pair every call with `false`.
+pub(super) unsafe fn timer_precise(on: bool) {
+    if on { timeBeginPeriod(1); } else { timeEndPeriod(1); }
 }
 
 fn nav_w_cur() -> i32 {
@@ -1777,11 +1785,13 @@ unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
     let dw = crate::details::pane_w(cw, nw);
     let new_list_w = (cw - nw - dw).max(0);
     let new_client_w = (new_list_w - nc_w).max(0);
-    let live = NAV_DRAG.get().is_some() || NAV_ANIM_ON.get();
-    if live && NAV_LAST_NW.replace(nw) == nw {
+    let live = NAV_DRAG.get().is_some() || NAV_ANIM_ON.get() || crate::details::dragging();
+    let (prev_nw, prev_dw) = (NAV_LAST_NW.get(), NAV_LAST_DW.get());
+    if live && prev_nw == nw && prev_dw == dw {
         return;
     }
-    if !live { NAV_LAST_NW.set(nw); }
+    NAV_LAST_NW.set(nw);
+    NAV_LAST_DW.set(dw);
     // Live resize (drag / animation): the list moves sideways by the same amount its Name column changes, so Date, Type and
     // Size stay put on screen. Two blits used to break that: SetWindowPos copied the old picture to the new origin (the
     // columns jumped by the move) and LVM_SETCOLUMNWIDTH scrolled them back. Freeze the list, move it without copying its
@@ -1794,7 +1804,7 @@ unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
     if !hdwp.is_null() {
         hdwp = DeferWindowPos(hdwp, nav, ptr::null_mut(), 0, top, nw, h, SWP_NOZORDER | SWP_NOACTIVATE);
         if !hdwp.is_null() && !side.is_null() {
-            hdwp = DeferWindowPos(hdwp, side, ptr::null_mut(), cw - dw, top, dw, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            hdwp = DeferWindowPos(hdwp, side, ptr::null_mut(), cw - dw, top, dw, h, SWP_NOZORDER | SWP_NOACTIVATE | if live { SWP_NOCOPYBITS } else { 0 });
         }
         if !hdwp.is_null() && !main_list.is_null() {
             hdwp = DeferWindowPos(hdwp, main_list, ptr::null_mut(), nw, top, new_list_w, h, list_flags);
@@ -1815,8 +1825,18 @@ unsafe fn layout_nav_and_list(cw: i32, ch: i32) {
             SendMessageW(active_list, WM_SETREDRAW, 1, 0);
             RedrawWindow(active_list, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
         }
-        RedrawWindow(nav, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW);
+        // repaint only what moved, in the same frame as the list: the navigation pane stays put during a details pane drag,
+        // and the pane repaints right away instead of waiting behind the pointer messages
+        if prev_nw != nw { RedrawWindow(nav, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW); }
+        if prev_dw != dw && !side.is_null() { RedrawWindow(side, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW); }
     }
+}
+
+/// Lays out the navigation pane, the file list views and the details pane again (used while the details pane is dragged).
+pub(super) unsafe fn relayout_pane(h: HWND) {
+    let mut pr: RECT = std::mem::zeroed();
+    GetClientRect(GetParent(h), &mut pr);
+    layout_nav_and_list(pr.right, pr.bottom);
 }
 
 /// Chrome on top, the pane on the left (hidden when the window is narrow), the list takes the rest.
