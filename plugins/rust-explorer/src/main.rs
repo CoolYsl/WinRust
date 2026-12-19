@@ -162,6 +162,7 @@ const MENU_PROPERTIES: u32 = 0x9016;
 const MENU_MORE: u32 = 0x9017;
 const MENU_WALLPAPER: u32 = 0x9018;
 const MENU_LOCATION: u32 = 0x9019;
+const MENU_OPEN_TAB: u32 = 0x901A;
 
 
 #[cfg(test)]
@@ -774,13 +775,17 @@ mod sh {
         Themed(IContextMenu3),
     }
 
-    thread_local! { static MENU_MESSAGES: RefCell<Option<MenuMessages>> = const { RefCell::new(None) }; }
+    thread_local! {
+        static MENU_MESSAGES: RefCell<Option<MenuMessages>> = const { RefCell::new(None) };
+        static ZIP_CACHE: RefCell<Option<(Option<std::time::SystemTime>, Option<String>)>> = const { RefCell::new(None) }; // SendTo folder time, zip name
+        static ZIP_POPUP: RefCell<Option<String>> = const { RefCell::new(None) }; // the name to take out while a Shell menu is up
+    }
 
     /// Forward popup initialization and drawing back to the Shell, including dynamic submenus.
     /// The opt-in palette also needs the V3 result for native menu mnemonics.
     pub fn menu_msg(m: u32, wp: usize, lp: isize) -> Option<isize> {
         let handled = if matches!(m, super::WM_DRAWITEM | super::WM_MEASUREITEM) { 1 } else { 0 };
-        MENU_MESSAGES.with_borrow(|c| unsafe {
+        let result = MENU_MESSAGES.with_borrow(|c| unsafe {
             match c.as_ref()? {
                 MenuMessages::Themed(cm) => {
                     let mut result = LRESULT(handled);
@@ -790,25 +795,35 @@ mod sh {
                 MenuMessages::Native(cm) if m != super::WM_MENUCHAR => cm.HandleMenuMsg(m, WPARAM(wp), LPARAM(lp)).ok().map(|_| handled),
                 _ => None,
             }
-        })
+        });
+        // Send to fills itself only when its submenu opens (WM_INITMENUPOPUP): take Windows' zip entry out after the Shell added it.
+        if m == WM_INITMENUPOPUP && result.is_some() {
+            if let Some(name) = ZIP_POPUP.with_borrow(|z| z.clone()) { unsafe { strip_zip(HMENU(wp as *mut c_void), &name) }; }
+        }
+        result
     }
 
     /// The real shell context menu for `paths`, so 7-Zip/Git/etc. entries show up. `extra` = our own items on top
     /// (ids above the shell's range); returns the one picked, None when the shell handled the pick or nothing was picked.
     /// The name Windows shows for its own "Send to > Compressed (zipped) folder": the stem of the .ZFSendToTarget file in SendTo.
+    /// Cached until the SendTo folder changes: reading it on every right click is needless IO.
     pub(crate) fn system_zip_name() -> Option<String> {
         let dir = PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Windows\SendTo");
-        let f = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ZFSendToTarget")))?;
-        f.file_stem().map(|s| s.to_string_lossy().into_owned())
+        let mtime = std::fs::metadata(&dir).and_then(|m| m.modified()).ok();
+        if let Some((when, name)) = ZIP_CACHE.with_borrow(|c| c.clone()) {
+            if when == mtime { return name; }
+        }
+        let name = std::fs::read_dir(&dir).ok()
+            .and_then(|entries| entries.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ZFSendToTarget"))))
+            .and_then(|f| f.file_stem().map(|s| s.to_string_lossy().into_owned()));
+        ZIP_CACHE.with_borrow_mut(|c| *c = Some((mtime, name.clone())));
+        name
     }
 
-    /// Takes Windows' own zip entry out of the menu: our "Compress to ZIP" is the one. (Menus of other zip tools, 7-Zip etc., stay.)
-    unsafe fn hide_system_zip(cm: &IContextMenu, menu: HMENU) {
+    /// Takes Windows' own zip entry out of a menu tree: our "Compress to ZIP" is the one. (Menus of other zip tools, 7-Zip etc., stay.)
+    unsafe fn strip_zip(m: HMENU, name: &str) {
         use windows::Win32::UI::WindowsAndMessaging::{DeleteMenu, GetMenuItemCount, GetMenuStringW, GetSubMenu, MF_BYPOSITION};
-        let Some(name) = system_zip_name() else { return };
-        // WM_INITMENUPOPUP: the Send to submenu fills itself only when it is opened
-        if let Ok(c2) = cm.cast::<IContextMenu2>() { let _ = unsafe { c2.HandleMenuMsg(0x0117, WPARAM(menu.0 as usize), LPARAM(0)) }; }
-        unsafe fn strip(m: HMENU, name: &str) { unsafe {
+        unsafe {
             for i in (0..GetMenuItemCount(Some(m)).max(0)).rev() {
                 let mut b = [0u16; 256];
                 let n = GetMenuStringW(m, i as u32, Some(&mut b), MF_BYPOSITION);
@@ -817,10 +832,17 @@ mod sh {
                     continue;
                 }
                 let sub = GetSubMenu(m, i);
-                if !sub.is_invalid() { strip(sub, name); }
+                if !sub.is_invalid() { strip_zip(sub, name); }
             }
-        } }
-        unsafe { strip(menu, &name) };
+        }
+    }
+
+    /// Remembers the zip name while a Shell menu is up; the entry itself is taken out as each submenu opens
+    /// (see `menu_msg`), so the Send to folder is not read and its shortcuts are not resolved on every right click.
+    fn hide_system_zip(menu: HMENU) {
+        let Some(name) = system_zip_name() else { return };
+        ZIP_POPUP.with_borrow_mut(|z| *z = Some(name.clone()));
+        unsafe { strip_zip(menu, &name) };
     }
 
     /// Replace the Shell's Home pin verbs without changing its other command IDs.
@@ -915,7 +937,7 @@ mod sh {
             // Shift: the extended verbs like in Explorer, "Copy as path" among them (#239)
             let shift = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) < 0; // VK_SHIFT
             cm.QueryContextMenu(menu, 0, 1, 0x7FFF, if shift { CMF_NORMAL | CMF_EXTENDEDVERBS } else { CMF_NORMAL }).ok()?;
-            hide_system_zip(&cm, menu);
+            hide_system_zip(menu);
             if extra.iter().any(|&(id, _)| id == super::MENU_PIN) { hide_shell_pins(&cm, menu); }
             if !extra.is_empty() {
                 let _ = InsertMenuW(menu, 0, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
@@ -931,6 +953,7 @@ mod sh {
             MENU_MESSAGES.set(themed.or_else(|| cm.cast::<IContextMenu2>().ok().map(MenuMessages::Native)));
             let id = TrackPopupMenuEx(menu, TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0, pt.x, pt.y, hwnd, None).0;
             MENU_MESSAGES.set(None);
+            ZIP_POPUP.with_borrow_mut(|z| *z = None);
             if id == 0 || extra.iter().any(|e| e.0 as i32 == id) {
                 return Ok(if id == 0 { MenuChoice::Dismissed } else { MenuChoice::Custom(id as u32) });
             }
@@ -1012,7 +1035,7 @@ mod sh {
             let cm: IContextMenu = ui(HWND::default(), paths).unwrap();
             let menu = CreatePopupMenu().unwrap();
             cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL).ok().unwrap();
-            hide_system_zip(&cm, menu);
+            hide_system_zip(menu);
             walk(menu, 0, &mut out);
         }
         out
