@@ -247,7 +247,6 @@ fn matches(it: &Item, q: &str) -> bool {
 fn rc(l: i32, t: i32, r: i32, b: i32) -> RECT { RECT { left: l, top: t, right: r, bottom: b } }
 fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
 fn title() -> &'static str { t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera de reciclaje", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통") }
-const RED: u32 = 0x0055_48E8; // Windows' red (#E84855) as COLORREF
 
 fn fonts() -> [HFONT; 4] {
     if FONTS.get()[0] == 0 {
@@ -352,13 +351,12 @@ unsafe fn paint(h: HWND) {
     ui::fill(dc, rc(sr.left + 2, sr.top + 2, sr.right - 2, sr.bottom - 2), ui::pill(), ui::sc(10));
     SelectObject(dc, f_glyph as _);
     ui::text(dc, "\u{E721}", rc(sr.left + ui::sc(14), sr.top, sr.left + ui::sc(34), sr.bottom), pal.dim, DT_LEFT);
-    // pill buttons: restore in the accent colour, emptying in red, the rest plain; greyed when they have nothing to act on
+    // pill buttons: restore in the accent colour, the rest plain; greyed when they have nothing to act on
     for (id, r) in buttons(h) {
         let (en, hot) = (enabled(id), HOT.get() == id);
         let (bg, fg) = match id {
             _ if !en => (mix(pal.bg, pal.text, 0.04), ui::off()),
             RESTORE => (if hot { mix(pal.accent, 0xFF_FFFF, 0.12) } else { pal.accent }, 0xFF_FFFF),
-            EMPTY => (mix(pal.bg, RED, if hot { 0.34 } else { 0.22 }), mix(RED, 0xFF_FFFF, 0.55)),
             _ => (mix(pal.bg, pal.text, if hot { 0.13 } else { 0.08 }), pal.text),
         };
         ui::fill(dc, r, bg, ui::sc(10));
