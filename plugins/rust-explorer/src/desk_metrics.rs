@@ -17,12 +17,15 @@ pub(crate) fn desktop_metrics(scale: u32) -> (i32, i32, i32) {
 
 /// Label font size in px from the system icon font height `base_h`.
 ///
+/// `base_h` is the shell's own icon title LOGFONT height (e.g. 12 at 100% DPI, 15 at 125%), so it
+/// is used as-is: the same character height the system desktop draws its labels with.
+///
 /// `scale` is accepted for the callers, but deliberately ignored: Windows keeps the icon title
 /// font (`SPI_GETICONTITLELOGFONT`) whatever the icon preset, so a bigger icon does not mean a
 /// bigger label.
 pub(crate) fn label_font_px(base_h: i32, scale: u32) -> f32 {
     let _ = scale;
-    (base_h as f32 * 0.90).clamp(10.5, 22.0)
+    (base_h as f32).clamp(10.5, 22.0)
 }
 
 #[cfg(test)]
