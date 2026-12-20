@@ -13,6 +13,7 @@ The file manager, Recycle Bin and desktop. `main.rs` holds types, shared state, 
 | `desktop.rs` | the desktop: icon options and its background menu. |
 | `details.rs` | the details pane on the right of the list (icon, name, type / size / location / date modified, Properties button), toggled from the toolbar. |
 | `edits.rs` | the subclassed edit boxes. |
+| `explorer_pins.rs` | Windows Explorer's pinned Quick access folders, read from its `.automaticDestinations-ms` Jump List (`DestList` stream) so a first run can import them (#1109). |
 | `finding.rs` | search, folder sizes and network drives. |
 | `handlers.rs` | the big arms of the window procedure |
 | `jobs.rs` | Background file jobs, faster than the shell's: copying (several files at once on SSDs, unbuffered I/O for big |
