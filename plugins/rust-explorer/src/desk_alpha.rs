@@ -389,12 +389,12 @@ unsafe fn gdi_text_mask(lf: &LOGFONTW, text: &str, max_w: i32, lines: u8, pad: i
         let mut dr = RECT { left: pad, top, right: pad + max_w, bottom: top + line_h };
         DrawTextW(hdc, u.as_ptr(), u.len() as i32, &mut dr, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
-    // White on black. ClearType writes different coverage into the R, G and B sub-pixels of edge
-    // pixels; the largest channel keeps the stroke weight and grid-fitted shape instead of the
-    // thin, washed-out look of picking a single channel.
+    // White on black. ClearType writes each sub-pixel's coverage into the R, G and B channels of
+    // edge pixels; averaging them recovers the pixel's perceived coverage. Taking the largest
+    // channel instead inflates the ink by about a third and makes the glyphs look bold.
     let alpha: Vec<u8> = std::slice::from_raw_parts(bits as *const u32, (bw * bh) as usize)
         .iter()
-        .map(|&p| ((p & 0xFF).max((p >> 8) & 0xFF).max((p >> 16) & 0xFF)) as u8)
+        .map(|&p| (((p & 0xFF) + ((p >> 8) & 0xFF) + ((p >> 16) & 0xFF) + 1) / 3) as u8)
         .collect();
     SelectObject(hdc, old_bmp);
     DeleteObject(bmp as HGDIOBJ);
