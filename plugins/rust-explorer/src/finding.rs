@@ -233,6 +233,7 @@ pub(super) fn local_search(dir: &Path, q: &str) -> (Vec<Row>, bool, bool) {
 /// Drops all thumbnails and invalidates in-flight ones; call whenever the rows are replaced.
 pub(super) fn reset_thumbs() {
     GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::desk_thumbs::reset(); // desktop pictures belong to the old listing too
     let (himl, ghiml) = ST.with_borrow(|st| (st.himl, st.ghiml));
     unsafe {
         ImageList_Remove(himl as _, -1);

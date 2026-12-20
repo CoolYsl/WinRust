@@ -6,7 +6,7 @@
 //! - Static wallpaper mode: identical compositing over WALL HBITMAP via dirty-rect BitBlt.
 //! - Per-item cached Gaussian-shadowed labels (SPI_GETICONTITLELOGFONT) keep hover/marquee < 1 ms (144Hz+).
 #![allow(unsafe_op_in_unsafe_fn)]
-use std::{cell::{Cell, RefCell}, collections::HashMap, mem::size_of, ptr, result::Result::Ok};
+use std::{cell::{Cell, RefCell}, collections::HashMap, mem::size_of, path::PathBuf, ptr, result::Result::Ok};
 use windows_sys::Win32::{Foundation::*, Graphics::{Gdi::*, GdiPlus::*}, UI::{Controls::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*}};
 use crate::{ST, WALL, desk, desk_icons::{self, PX_PARGB, argb, draw_rounded_rect}, put, shown_name, ui, w};
 
@@ -52,7 +52,7 @@ struct CachedLabel { gp: *mut GpBitmap, w: i32, h: i32, text_h: i32, pad: i32, _
 impl Drop for CachedLabel { fn drop(&mut self) { if !self.gp.is_null() { unsafe { GdipDisposeImage(self.gp as *mut GpImage); } } } }
 
 #[derive(Clone)]
-struct ItemLayout { idx: usize, name: String, sys_idx: i32, cx: i32, iy: i32, lbl_top: i32, max_lbl_w: i32, tile: RECT, sel: bool, drop_lit: bool, clip: u8 }
+struct ItemLayout { idx: usize, name: String, sys_idx: i32, thumb_path: Option<PathBuf>, cx: i32, iy: i32, lbl_top: i32, max_lbl_w: i32, tile: RECT, sel: bool, drop_lit: bool, clip: u8 }
 
 #[derive(Default)]
 struct DeskState {
@@ -421,11 +421,12 @@ unsafe fn refresh_layout(list: HWND, cw: i32, ch: i32) {
         let (sel, drop_lit) = ((st_bits & LVIS_SELECTED) != 0, (st_bits & LVIS_DROPHILITED) != 0);
         let (_, tw, _) = compute_tile_rect(cx, iy, icon_px, cell_w, cell_h, 20, pad_top, gap, pad_bot, cw, ch);
         let max_lbl_w = (tw - pad_x * 2).max(24);
-        let (ref raw, ref name, _, hdr, sys_idx) = rows_snap[i];
+        let (ref raw, ref name, is_dir, hdr, sys_idx) = rows_snap[i];
         let clip = if hdr || !crate::clipcue::any() { crate::clipcue::NONE } else { crate::clipcue::state(&dir.join(raw.as_str())) };
         let text_h = ensure_label(name, max_lbl_w, font_px, if sel { 3 } else { 2 }).map_or((font_px * 1.4).ceil() as i32, |v| v.3);
         let (tile, _, lbl_top) = compute_tile_rect(cx, iy, icon_px, cell_w, cell_h, text_h, pad_top, gap, pad_bot, cw, ch);
-        items.push(ItemLayout { idx: i, name: name.clone(), sys_idx, cx, iy, lbl_top, max_lbl_w, tile, sel, drop_lit, clip });
+        let thumb_path = crate::desk_thumbs::thumb_path(&dir, raw, is_dir, hdr);
+        items.push(ItemLayout { idx: i, name: name.clone(), sys_idx, thumb_path, cx, iy, lbl_top, max_lbl_w, tile, sel, drop_lit, clip });
     }
     STATE.with_borrow_mut(|s| { s.items = items; s.icon_px = icon_px; s.font_px = font_px; s.cw = cw; s.ch = ch; });
 }
@@ -501,9 +502,12 @@ unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: Option<HDC>
     let dirty = if need_full || SURFACE_DIRTY.get() { full } else { rect_clamp(dirty_opt.unwrap_or(full), cw, ch) };
     if !rect_empty(dirty) {
     // Pre-warm shell icons before borrowing SURFACE: SHGetImageList / GetIcon can pump COM messages (#722).
+    // Files with a thumbnail are asked for it here; the system icon stays as fallback until it arrives (#1109).
     for it in &items {
         if rects_intersect(rect_inflate(it.tile, 6), dirty) {
-            let _ = desk_icons::ensure_cached(it.sys_idx, icon_px);
+            let thumb = it.thumb_path.as_ref().map_or(ptr::null_mut(), |p| crate::desk_thumbs::get(p, icon_px));
+            if thumb.is_null() { let _ = desk_icons::ensure_cached(it.sys_idx, icon_px); }
+            if let Some(p) = &it.thumb_path { crate::desk_thumbs::ensure(list, p, icon_px); }
         }
     }
     if let Some((sys_idx, _, _)) = drag_ghost {
@@ -537,7 +541,8 @@ unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: Option<HDC>
                     else if it.sel { draw_rounded_rect(g, it.tile, rad, 0x3DFF_FFFF, Some((0x7AFF_FFFF, 1.0))); }
                     else if is_hot { draw_rounded_rect(g, it.tile, rad, 0x24FF_FFFF, Some((0x3DFF_FFFF, 1.0))); }
 
-                    let gp_icon = desk_icons::get_cached(it.sys_idx, icon_px);
+                    let gp_thumb = it.thumb_path.as_ref().map_or(ptr::null_mut(), |p| crate::desk_thumbs::get(p, icon_px));
+                    let gp_icon = if gp_thumb.is_null() { desk_icons::get_cached(it.sys_idx, icon_px) } else { gp_thumb };
                     if !gp_icon.is_null() && it.clip == crate::clipcue::CUT { draw_faded(g, gp_icon, it.cx - icon_px / 2, it.iy, icon_px); } // cut: half-faded, like Explorer
                     else if !gp_icon.is_null() { GdipDrawImageRectI(g, gp_icon as *mut GpImage, it.cx - icon_px / 2, it.iy, icon_px, icon_px); }
                     if it.clip == crate::clipcue::COPY { draw_rounded_rect(g, it.tile, rad, 0, Some((argb(150, accent), 1.0))); } // copied: a thin accent outline
@@ -1103,7 +1108,7 @@ mod tests {
             STATE.with_borrow_mut(|s| {
                 s.icon_px = 48;
                 s.items = vec![ItemLayout {
-                    idx: 0, name: "App".into(), sys_idx: 0, cx, iy, lbl_top: iy + 53, max_lbl_w: 68,
+                    idx: 0, name: "App".into(), sys_idx: 0, thumb_path: None, cx, iy, lbl_top: iy + 53, max_lbl_w: 68,
                     tile: RECT { left: 1, top: 1, right: 75, bottom: 80 }, sel: false, drop_lit: false, clip: 0,
                 }];
             });

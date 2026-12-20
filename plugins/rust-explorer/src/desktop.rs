@@ -135,6 +135,7 @@ pub(super) unsafe fn desktop_icon(system_index: i32) -> i32 {
 pub(super) unsafe fn apply_icon_size(list: HWND) {
     let px = ui::sc(desk_metrics::desktop_metrics(desktop_scale()).0).max(1);
     desk_icons::clear_cache(px);
+    crate::desk_thumbs::reset(); // pictures were made for the old icon size
     desk_alpha::clear_label_cache();
     let il = ImageList_Create(px, px, ILC_COLOR32 | ILC_MASK, 64, 64);
     if il == 0 { return; }
