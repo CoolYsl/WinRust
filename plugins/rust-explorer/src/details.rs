@@ -250,15 +250,15 @@ struct Info {
     pic: bool, // a picture or icon file: show its own image (and resolution) instead of the type icon
 }
 
-fn type_label() -> &'static str { t!("Тип", "Type", ja: "種類", pt: "Tipo", zh: "类型", es: "Tipo", de: "Typ", tr: "Tür", tw: "類型", ko: "유형") }
+fn type_label() -> &'static str { t!("Тип", "Type", ja: "種類", pt: "Tipo", zh: "类型", es: "Tipo", de: "Typ", fr: "Type", tr: "Tür", tw: "類型", ko: "유형") }
 fn size_label() -> &'static str { t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小", es: "Tamaño", de: "Größe", fr: "Taille", tr: "Boyut", tw: "大小", ko: "크기") }
 fn resolution_label() -> &'static str { t!("Разрешение", "Resolution", ja: "解像度", pt: "Resolução", zh: "分辨率", es: "Resolución", de: "Auflösung", fr: "Résolution", tr: "Çözünürlük", tw: "解析度", ko: "해상도") }
-fn location_label() -> &'static str { t!("Расположение", "Location", ja: "場所", pt: "Local", zh: "位置", es: "Ubicación", de: "Speicherort", fr: "Emplacement", tr: "Konum", tw: "位置") }
-fn modified_label() -> &'static str { t!("Дата изменения", "Date modified", ja: "更新日時", pt: "Data de modificação", zh: "修改日期", es: "Fecha de modificación", de: "Änderungsdatum", fr: "Date de modification", tr: "Değiştirilme tarihi", tw: "修改日期") }
+fn location_label() -> &'static str { t!("Расположение", "Location", ja: "場所", pt: "Local", zh: "位置", es: "Ubicación", de: "Speicherort", fr: "Emplacement", tr: "Konum", tw: "位置", ko: "위치") }
+fn modified_label() -> &'static str { t!("Дата изменения", "Date modified", ja: "更新日時", pt: "Data de modificação", zh: "修改日期", es: "Fecha de modificación", de: "Änderungsdatum", fr: "Date de modification", tr: "Değiştirilme tarihi", tw: "修改日期", ko: "수정한 날짜") }
 
 /// "3 items selected" title when more than one row is selected.
 fn selected_title(n: usize) -> String {
-    tf!("Выбрано: {}", "{} items selected", ja: "{} 個の項目を選択", pt: "{} itens selecionados", zh: "已选择 {} 项", es: "{} elementos seleccionados", de: "{} Elemente ausgewählt", fr: "{} éléments sélectionnés", tr: "{} öğe seçildi", tw: "已選取 {} 個項目", n)
+    tf!("Выбрано: {}", "{} items selected", ja: "{} 個の項目を選択", pt: "{} itens selecionados", zh: "已选择 {} 项", es: "{} elementos seleccionados", de: "{} Elemente ausgewählt", fr: "{} éléments sélectionnés", tr: "{} öğe seçildi", tw: "已選取 {} 個項目", ko: "{}개 항목 선택됨", n)
 }
 
 /// The folder that holds `path`, or "This PC" for a drive root (there is no parent folder above it).
@@ -503,7 +503,8 @@ unsafe fn dragged_width(h: HWND, start_w: i32, start_x: i32, cur_x: i32) -> i32 
         nw = (nr.right - nr.left).max(0);
     }
     let want_px = start_w + (start_x - cur_x);
-    let px = clamp_pane_px(want_px, pr.right - nw, sc(MIN_W_DIP), sc(MAX_W_DIP), sc(LIST_MIN_DIP));
+    let avail = (pr.right - nw - ui::list_margin()).max(0);
+    let px = clamp_pane_px(want_px, avail, sc(MIN_W_DIP), sc(MAX_W_DIP), sc(LIST_MIN_DIP));
     ((px as f32 / ui::scale().max(0.01)).round() as i32).clamp(MIN_W_DIP, MAX_W_DIP)
 }
 
