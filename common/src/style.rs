@@ -692,32 +692,32 @@ pub struct GlassCfg {
     pub mostused: bool,
 }
 
-/// What Start can list at its right, in the order shown: (symbol of the icon font, English, Russian, target).
+/// What Start can list at its right, in the order shown: (symbol of the icon font, label in ru/en/ja/pt/zh, target).
 /// "folder:" targets are the user's own folders, "!" ones are the bar's own actions, the rest is opened as it is.
 /// A link's bit in `GlassCfg::links` is its place here: add new ones at the end.
-pub const START_LINKS: [(&str, &str, &str, &str); 22] = [
-    ("\u{EC50}", "File Explorer", "Проводник", "shell:MyComputerFolder"),
-    ("\u{E896}", "Downloads", "Загрузки", "folder:Downloads"),
-    ("\u{E8A5}", "Documents", "Документы", "folder:Documents"),
-    ("\u{EB9F}", "Pictures", "Изображения", "folder:Pictures"),
-    ("\u{EC4F}", "Music", "Музыка", "folder:Music"),
-    ("\u{E714}", "Videos", "Видео", "folder:Videos"),
-    ("\u{E713}", "Settings", "Параметры", "ms-settings:"),
-    ("\u{E719}", "Microsoft Store", "Microsoft Store", "ms-windows-store:"),
-    ("\u{E71D}", "Installed apps", "Установленные приложения", "ms-settings:appsfeatures"),
-    ("\u{E756}", "Terminal", "Терминал", "!term"),
-    ("\u{E9D9}", "Task Manager", "Диспетчер задач", "taskmgr.exe"),
-    ("\u{E9E9}", "Control Panel", "Панель управления", "control.exe"),
-    ("\u{E772}", "Device Manager", "Диспетчер устройств", "devmgmt.msc"),
-    ("\u{E774}", "Network", "Сеть", "ms-settings:network"),
-    ("\u{E945}", "Power options", "Электропитание", "powercfg.cpl"),
-    ("\u{EDA2}", "Disk Management", "Управление дисками", "diskmgmt.msc"),
-    ("\u{E977}", "Computer Management", "Управление компьютером", "compmgmt.msc"),
-    ("\u{E9F9}", "Event Viewer", "Просмотр событий", "eventvwr.msc"),
-    ("\u{E7F8}", "About this PC", "О системе", "ms-settings:about"),
-    ("\u{E706}", "Mobility Center", "Центр мобильности", "mblctr.exe"),
-    ("\u{E768}", "Run", "Выполнить", "!run"),
-    ("\u{E74D}", "Recycle Bin", "Корзина", "shell:RecycleBinFolder"),
+pub const START_LINKS: [(&str, &str, &str, &str, &str, &str, &str); 22] = [
+    ("\u{EC50}", "Проводник", "File Explorer", "エクスプローラー", "Explorador de Arquivos", "文件资源管理器", "shell:MyComputerFolder"),
+    ("\u{E896}", "Загрузки", "Downloads", "ダウンロード", "Downloads", "下载", "folder:Downloads"),
+    ("\u{E8A5}", "Документы", "Documents", "ドキュメント", "Documentos", "文档", "folder:Documents"),
+    ("\u{EB9F}", "Изображения", "Pictures", "ピクチャ", "Imagens", "图片", "folder:Pictures"),
+    ("\u{EC4F}", "Музыка", "Music", "ミュージック", "Música", "音乐", "folder:Music"),
+    ("\u{E714}", "Видео", "Videos", "ビデオ", "Vídeos", "视频", "folder:Videos"),
+    ("\u{E713}", "Параметры", "Settings", "設定", "Configurações", "设置", "ms-settings:"),
+    ("\u{E719}", "Microsoft Store", "Microsoft Store", "Microsoft Store", "Microsoft Store", "Microsoft Store", "ms-windows-store:"),
+    ("\u{E71D}", "Установленные приложения", "Installed apps", "インストールされているアプリ", "Aplicativos instalados", "已安装的应用", "ms-settings:appsfeatures"),
+    ("\u{E756}", "Терминал", "Terminal", "ターミナル", "Terminal", "终端", "!term"),
+    ("\u{E9D9}", "Диспетчер задач", "Task Manager", "タスク マネージャー", "Gerenciador de Tarefas", "任务管理器", "taskmgr.exe"),
+    ("\u{E9E9}", "Панель управления", "Control Panel", "コントロール パネル", "Painel de Controle", "控制面板", "control.exe"),
+    ("\u{E772}", "Диспетчер устройств", "Device Manager", "デバイス マネージャー", "Gerenciador de Dispositivos", "设备管理器", "devmgmt.msc"),
+    ("\u{E774}", "Сеть", "Network", "ネットワーク", "Rede", "网络", "ms-settings:network"),
+    ("\u{E945}", "Электропитание", "Power options", "電源オプション", "Opções de Energia", "电源选项", "powercfg.cpl"),
+    ("\u{EDA2}", "Управление дисками", "Disk Management", "ディスクの管理", "Gerenciamento de Disco", "磁盘管理", "diskmgmt.msc"),
+    ("\u{E977}", "Управление компьютером", "Computer Management", "コンピューターの管理", "Gerenciamento do Computador", "计算机管理", "compmgmt.msc"),
+    ("\u{E9F9}", "Просмотр событий", "Event Viewer", "イベント ビューアー", "Visualizador de Eventos", "事件查看器", "eventvwr.msc"),
+    ("\u{E7F8}", "О системе", "About this PC", "この PC について", "Sobre este PC", "关于本机", "ms-settings:about"),
+    ("\u{E706}", "Центр мобильности", "Mobility Center", "モビリティ センター", "Central de Mobilidade", "移动中心", "mblctr.exe"),
+    ("\u{E768}", "Выполнить", "Run", "ファイル名を指定して実行", "Executar", "运行", "!run"),
+    ("\u{E74D}", "Корзина", "Recycle Bin", "ごみ箱", "Lixeira", "回收站", "shell:RecycleBinFolder"),
 ];
 /// The links a new install starts with: File Explorer, Downloads, Documents, Settings, Microsoft Store, Installed
 /// apps, Terminal and Task Manager.
@@ -1465,7 +1465,7 @@ mod tests {
 
     #[test]
     fn starts_links_and_recent_apps_are_kept_in_the_settings_file() {
-        let on: Vec<&str> = start_links(GLASS_DEFAULT.links).into_iter().map(|i| START_LINKS[i].1).collect();
+        let on: Vec<&str> = start_links(GLASS_DEFAULT.links).into_iter().map(|i| START_LINKS[i].2).collect();
         assert_eq!(on, ["File Explorer", "Downloads", "Documents", "Settings", "Microsoft Store", "Installed apps", "Terminal", "Task Manager"]);
         // a file from before these settings existed has them as a new install does
         let old = parse_glass("liquid=0\nappearance=1\n");

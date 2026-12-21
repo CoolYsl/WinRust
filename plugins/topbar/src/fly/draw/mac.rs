@@ -272,13 +272,13 @@ pub(super) unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> boo
         fill(dc, r(side - 5, fav_y() + fav_h() + 12, side - 4, h - 64 - 12), line, 0);
         for (rc, a) in &rs {
             let Act::Link(i) = *a else { continue };
-            let Some(&(glyph, en, ru, _)) = i18n::style::START_LINKS.get(i as usize) else { continue };
+            let Some(&(glyph, ru, en, ja, pt, zh, _)) = i18n::style::START_LINKS.get(i as usize) else { continue };
             let rc = RECT { top: rc.top + sc(1), bottom: rc.bottom - sc(1), ..*rc };
             crate::mac::wash(dc, rc, if hot(*a) { 0.08 } else { 0.0 }, sc(8));
             SelectObject(dc, f_link);
             text(dc, glyph, RECT { left: rc.left + sc(6), right: rc.left + sc(28), ..rc }, if hot(*a) { pal().text } else { mix(pal().text, pal().dim, 0.6) }, DT_CENTER);
             SelectObject(dc, f_small);
-            text(dc, i18n::tables::extra(en, t!(ru, en)), RECT { left: rc.left + sc(34), right: rc.right - sc(4), ..rc }, if hot(*a) { pal().text } else { mix(pal().text, pal().dim, 0.25) }, DT_LEFT | DT_END_ELLIPSIS);
+            text(dc, winrust_common::tables::extra(en, t!(ru, en, ja: ja, pt: pt, zh: zh)), RECT { left: rc.left + sc(34), right: rc.right - sc(4), ..rc }, if hot(*a) { pal().text } else { mix(pal().text, pal().dim, 0.25) }, DT_LEFT | DT_END_ELLIPSIS);
         }
         SelectObject(dc, f_txt);
         DeleteObject(f_link);

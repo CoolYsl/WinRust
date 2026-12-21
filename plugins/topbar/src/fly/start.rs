@@ -165,7 +165,7 @@ fn list_right(w: i32) -> i32 { if links_on() { w - SIDE_W - 8 } else { w - 12 } 
 /// Opens a link of the column.
 pub(super) unsafe fn link_go(i: usize) {
     use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath}};
-    let Some(&(_, _, _, to)) = i18n::style::START_LINKS.get(i) else { return };
+    let Some(&(_, _, _, _, _, _, to)) = i18n::style::START_LINKS.get(i) else { return };
     match to {
         "!term" => crate::open_terminal(),
         "!run" => crate::run_box(),

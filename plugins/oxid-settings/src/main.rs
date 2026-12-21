@@ -532,7 +532,7 @@ impl Glass {
                             ui.grid(2, 16.0, |ui, col| {
                                 for (i, link) in st::START_LINKS.iter().enumerate().filter(|(i, _)| (*i >= half) == (col == 1)) {
                                     let mut on = links & (1 << i) != 0;
-                                    ui.checkbox(&mut on, winrust_common::tables::extra(link.1, t!(link.2, link.1)));
+                                    ui.checkbox(&mut on, winrust_common::tables::extra(link.2, t!(link.1, link.2, ja: link.3, pt: link.4, zh: link.5)));
                                     links = links & !(1 << i) | (on as u32) << i;
                                 }
                             });
