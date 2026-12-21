@@ -714,7 +714,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             SetBkMode(dc, TRANSPARENT as i32);
             let of = SelectObject(dc, f_name as HFONT);
             let p = Path::new(&name);
-            let hit_of_search = p.is_absolute(); // search hits are absolute paths: show the name, and where it lies in the type column
+            let hit_of_search = p.is_absolute(); // search hits are absolute paths: the name column shows only the file name
             let shown = if drives { drive_text(&name, 0) } else {
                 let raw = if hit_of_search { p.file_name().map_or(name.clone(), |n| n.to_string_lossy().into_owned()) } else { name.clone() };
                 crate::shown_name(&raw, false)
@@ -732,7 +732,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let dim = if sel { mix(pal().dim, pal().text, 0.45) } else { pal().dim };
             let details = if drives { drive_text(&name, 1) } else { friendly_date(time) };
             text(dc, &details, rc(x[1] + sc(10), pill.top, x[2] - sc(8), pill.bottom), dim, DT_LEFT);
-            let kind = if drives { drive_text(&name, 2) } else if hit_of_search { p.parent().map_or(String::new(), |d| d.to_string_lossy().into_owned()) } else { type_text(&name, is_dir) };
+            let kind = if drives { drive_text(&name, 2) } else { type_text(&name, is_dir) };
             text(dc, &kind, rc(x[2] + sc(10), pill.top, x[3] - sc(8), pill.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
             if drives || size != SIZE_UNKNOWN { // folders show their size once the background walk has found it
                 let capacity = if drives { drive_text(&name, 3) } else { size_text(size) };

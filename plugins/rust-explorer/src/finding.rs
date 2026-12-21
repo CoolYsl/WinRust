@@ -229,15 +229,29 @@ pub(crate) fn scope_chip_label(scope: SearchScope, dir: &Path) -> String {
     }
 }
 
+/// True for a path inside any drive's Recycle Bin (`$Recycle.Bin\<SID>\$R…`): deleted files are never search hits.
+fn in_recycle_bin(path: &str) -> bool {
+    path.split(['\\', '/']).any(|c| c.eq_ignore_ascii_case("$Recycle.Bin"))
+}
+
 fn query_pipes(drives: impl IntoIterator<Item = char>, q: &str) -> (Vec<Row>, String, bool) {
     let mut rows = vec![];
     let mut more = String::new();
     let mut indexed = false;
+    // Ask the service to drop the Recycle Bin itself (one exclusion line after the query, common/src/search.rs `request`),
+    // so deleted files cannot fill its 100-row cut. A service from before exclusions returns nothing for such a request:
+    // ask the plain query then and filter here.
+    let request = format!("{q}\n\\$Recycle.Bin");
     for d in drives {
-        let Some(reply) = ask(d, q) else { continue };
+        let reply = match ask(d, &request) {
+            Some(r) if !r.trim().is_empty() => r,
+            Some(_) => match ask(d, q) { Some(r) => r, None => continue },
+            None => continue,
+        };
         indexed = true;
         for line in reply.lines() {
             if line.starts_with("... ") { more = format!(", {}", line.trim_start_matches("... ")); continue; }
+            if in_recycle_bin(line) { continue; }
             let m = fs::metadata(line).ok();
             rows.push(row(line.to_string(), m.as_ref()));
         }
@@ -498,6 +512,7 @@ fn walk_local_search(
     let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
     'walk: while let Some(d) = queue.pop_front() {
         if cancelled() { break; }
+        if in_recycle_bin(&d.to_string_lossy()) { continue; }
         if max_ms.is_some_and(|ms| t0.elapsed().as_millis() > ms) { cut = true; break; }
         let pat = find_pattern_wide(&d);
         let mut h = unsafe { FindFirstFileExW(pat.as_ptr(), FindExInfoBasic, &mut data as *mut _ as _, FindExSearchNameMatch, ptr::null(), FIND_FIRST_EX_LARGE_FETCH) };
@@ -517,8 +532,13 @@ fn walk_local_search(
                 let name = String::from_utf16_lossy(raw_name);
                 let full = d.join(&name);
                 let is_dir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-                if is_dir && (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 {
+                let recycle = is_dir && name.eq_ignore_ascii_case("$Recycle.Bin");
+                if is_dir && !recycle && (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 {
                     queue.push_back(full.clone());
+                }
+                if recycle {
+                    if unsafe { FindNextFileW(search.0, &mut data) } == 0 { break; }
+                    continue;
                 }
                 let lower = name.to_lowercase();
                 let make_row = || {
@@ -919,21 +939,36 @@ mod scope_tests {
     }
 
     #[test]
+    fn recycle_bin_paths_are_recognized_in_any_case() {
+        assert!(super::in_recycle_bin(r"C:\$Recycle.Bin\S-1-5-21-1\$RAB12CD.zip"));
+        assert!(super::in_recycle_bin(r"d:\$RECYCLE.BIN\S-1-5-21-1\$IAB12CD.zip"));
+        assert!(!super::in_recycle_bin(r"C:\Users\Alice\archive.zip"));
+        assert!(!super::in_recycle_bin(r"C:\$Recycle.BinBackup\a.zip"));
+    }
+
+    #[test]
     fn walks_with_wildcard_queries() {
         let root = std::env::temp_dir().join(format!("rx-wildcard-walk-{}", std::process::id()));
         let nested = root.join("sub");
+        let bin = root.join("$Recycle.Bin").join("S-1-5-21-1");
         std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
         for f in ["a.png", "b.PNG", "c.jpg", "sub/d.png", "sub/e.txt"] {
             std::fs::write(root.join(f), b"x").unwrap();
         }
+        std::fs::write(bin.join("$R123456.zip"), b"x").unwrap();
+        std::fs::write(bin.join("$R654321.png"), b"x").unwrap();
         let mut got = Vec::new();
         let (_, cut, flipped) = super::walk_local_search(&root, "*.png", 100, None, || false, |b| got.extend(b));
+        let mut zips = Vec::new();
+        let (_, _, _) = super::walk_local_search(&root, "*.zip", 100, None, || false, |b| zips.extend(b));
         let _ = std::fs::remove_dir_all(&root);
         assert!(!cut && !flipped);
         let mut names: Vec<String> = got.into_iter().map(|r| r.name.to_lowercase()).collect();
         names.sort();
         assert_eq!(names.len(), 3, "{names:?}");
-        assert!(names.iter().all(|n| n.ends_with(".png")), "{names:?}");
+        assert!(names.iter().all(|n| n.ends_with(".png") && !n.contains("$recycle.bin")), "{names:?}");
         assert!(names.iter().any(|n| n.ends_with(r"sub\d.png")), "{names:?}");
+        assert!(zips.is_empty(), "{:?}", zips.iter().map(|r| &r.name).collect::<Vec<_>>());
     }
 }
