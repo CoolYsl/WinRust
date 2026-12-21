@@ -1,8 +1,9 @@
 //! The details pane on the right of the file list: the selected item's icon, name and details (type, size, location and
 //! date modified), with a Properties button at the bottom, like Windows Explorer's details pane. Pictures and icons show
 //! their own image fitted into a wide preview area (its width follows the pane) and their pixel size instead of the type
-//! icon. The name wraps to its full length and the fields follow it; a long location wraps to two lines; folders have no
-//! size field. Text can be selected with the mouse and copied (Ctrl+C / Ctrl+A), captions excluded; overflowing content
+//! icon. The name wraps to its full length and the fields follow it; the location wraps to as many lines as the path
+//! needs; folders have no size field. Text can be selected with the mouse and copied (Ctrl+C / Ctrl+A), captions
+//! excluded; overflowing content
 //! scrolls with the wheel. Toggled from the toolbar (ui.rs `SIDE`); its state is remembered in
 //! %APPDATA%\rust-explorer\details-pane. The left edge is a drag grip that resizes the pane like the navigation pane's
 //! splitter.
@@ -30,7 +31,7 @@ const PIC_STEP_DIP: i32 = 32; // the preview width snaps to this so dragging the
 const NAME_LINE_DIP: i32 = 20; // one wrapped line of the file name
 const VALUE_LINE_DIP: i32 = 18; // one wrapped line of a field value
 const CAPTION_DIP: i32 = 15; // one field caption
-const MAX_VALUE_LINES: usize = 2; // a long value (a path) wraps to at most two lines
+const MAX_VALUE_LINES: usize = 2; // a long non-path value wraps to at most two lines
 
 /// One decoded preview: the picture fitted into `px`, and the picture's own pixel size (None if it could not be read).
 struct Preview { seq: u64, path: PathBuf, px: i32, bmp: isize, dims: Option<(u32, u32)> }
@@ -597,7 +598,13 @@ unsafe fn build_layout(dc: HDC, info: &Info, geo: &Geo) -> PaneLayout {
         blocks.push(TextBlock { kind: TextKind::Caption, chars: cap_chars.clone(), selectable: false, flat_start: 0, x: geo.pad, lines: vec![TLine { start: 0, end: cap_chars.len(), y, w: cap_w, ellipsis: false }] });
         y += cap_h;
         let val_chars: Vec<char> = f.val.chars().collect();
-        let wraps = wrap_limited(dc, fonts[2], &val_chars, max_w, MAX_VALUE_LINES);
+        // the location is a path: it wraps to as many lines as it needs so the whole path is shown; other values
+        // stop after two lines with an ellipsis
+        let wraps: Vec<(usize, usize, bool)> = if f.cap == location_label() {
+            wrap_text(dc, fonts[2], &val_chars, max_w).into_iter().map(|(s, e)| (s, e, false)).collect()
+        } else {
+            wrap_limited(dc, fonts[2], &val_chars, max_w, MAX_VALUE_LINES)
+        };
         if !flat.is_empty() { flat.push('\n'); }
         let flat_start = flat.len();
         flat.extend_from_slice(&val_chars);
