@@ -373,9 +373,9 @@ fn progress_text() -> String {
     let (done, total) = (READ.load(Relaxed), TOTAL.load(Relaxed));
     if PHASE.load(Relaxed) == 2 && total > 0 {
         let (n, pct) = (done.min(total), done.min(total) * 100 / total);
-        tf!("Загрузка {} из {} ({}%)", "Loading {} of {} ({}%)", ja: "読み込み中 {} / {} ({}%)", pt: "Carregando {} de {} ({}%)", zh: "正在加载 {} / {}（{}%）", es: "Cargando {} de {} ({}%)", de: "Lade {} von {} ({}%)", fr: "Chargement de {} sur {} ({}%)", tr: "{} / {} yükleniyor (%{})", tw: "正在載入 {} / {}（{}%）", ko: "{} / {} 불러오는 중 ({}%)", n, total, pct)
+        tf!("Загрузка {} из {} ({}%)", "Loading {} of {} ({}%)", ja: "読み込み中 {} / {} ({}%)", pt: "Carregando {} de {} ({}%)", zh: "正在加载 {} / {}（{}%）", es: "Cargando {} de {} ({}%)", de: "Lade {} von {} ({}%)", fr: "Chargement de {} sur {} ({}%)", tr: "{} / {} yükleniyor (%{})", tw: "正在載入 {} / {}（{}%）", cs: "Načítání {} z {} ({}%)", ko: "{} / {} 불러오는 중 ({}%)", n, total, pct)
     } else {
-        t!("Сканирование корзины…", "Scanning the Recycle Bin…", ja: "ごみ箱をスキャンしています…", pt: "Verificando a Lixeira…", zh: "正在扫描回收站…", es: "Analizando la Papelera de reciclaje…", de: "Papierkorb wird durchsucht…", fr: "Analyse de la Corbeille…", tr: "Geri Dönüşüm Kutusu taranıyor…", tw: "正在掃描資源回收筒…", ko: "휴지통을 살펴보는 중…").to_string()
+        t!("Сканирование корзины…", "Scanning the Recycle Bin…", ja: "ごみ箱をスキャンしています…", pt: "Verificando a Lixeira…", zh: "正在扫描回收站…", es: "Analizando la Papelera de reciclaje…", de: "Papierkorb wird durchsucht…", fr: "Analyse de la Corbeille…", tr: "Geri Dönüşüm Kutusu taranıyor…", tw: "正在掃描資源回收筒…", cs: "Prohledávání koše…", ko: "휴지통을 살펴보는 중…").to_string()
     }
 }
 
