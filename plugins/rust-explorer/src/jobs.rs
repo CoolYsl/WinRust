@@ -75,6 +75,12 @@ static JOB: Mutex<Option<Arc<Progress>>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static LAST_CANCELLED: AtomicBool = AtomicBool::new(false); // the last finished job was cancelled: the dialog says so
 
+/// The file number shown while a job runs: the file being worked on is the next one after those already finished, so
+/// a single file being copied reads "1 of 1" rather than "0 of 1". Never above the total.
+fn shown_files(done: u64, total: u64) -> u64 {
+    if total == 0 { done } else { (done + 1).min(total) }
+}
+
 /// The status line text while a job runs.
 pub fn status_text() -> Option<String> {
     let p = JOB.lock().unwrap().clone()?;
@@ -82,7 +88,7 @@ pub fn status_text() -> Option<String> {
     let secs = p.active_secs().max(0.1);
     let mut s = p.what.clone();
     if tf > 0 {
-        let count = tf!("файлов: {} из {}", "{} of {} files", ja: "{} 個中 {}", pt: "{} de {} arquivos", zh: "第 {} 个文件，共 {} 个", es: "{} de {} archivos", de: "{} von {} Dateien", fr: "{} sur {} fichiers", tr: "{} / {} dosya", tw: "第 {} 個檔案，共 {} 個", f, tf);
+        let count = tf!("файлов: {} из {}", "{} of {} files", ja: "{} 個中 {}", pt: "{} de {} arquivos", zh: "第 {} 个文件，共 {} 个", es: "{} de {} archivos", de: "{} von {} Dateien", fr: "{} sur {} fichiers", tr: "{} / {} dosya", tw: "第 {} 個檔案，共 {} 個", shown_files(f, tf), tf);
         s += &format!("  \u{00B7}  {count}");
     }
     if tb > 0 {
@@ -134,7 +140,7 @@ pub fn progress() -> Option<Snapshot> {
     Some(Snapshot {
         what: p.what.clone(),
         current: p.current.lock().ok().map(|s| s.clone()).unwrap_or_default(),
-        files: f, total_files: tf, bytes: b, total_bytes: tb,
+        files: shown_files(f, tf), total_files: tf, bytes: b, total_bytes: tb,
         pct: pct.min(100), paused: p.is_paused(), speed, eta,
     })
 }
@@ -809,6 +815,15 @@ mod tests {
         fs::write(root.join("src/one.txt"), "hello").unwrap();
         fs::write(root.join("src/a/two.bin"), vec![7u8; 300_000]).unwrap();
         fs::write(root.join("src/a/b/empty"), "").unwrap();
+    }
+
+    #[test]
+    fn the_shown_file_number_is_the_one_in_progress() {
+        assert_eq!(shown_files(0, 1), 1, "a single file being copied is the first one");
+        assert_eq!(shown_files(0, 5), 1);
+        assert_eq!(shown_files(3, 5), 4);
+        assert_eq!(shown_files(5, 5), 5, "never past the total");
+        assert_eq!(shown_files(0, 0), 0, "no count while the tree is still being walked");
     }
 
     #[test]

@@ -128,11 +128,12 @@ unsafe fn tick() -> bool {
 
 struct Lay { pause: RECT, cancel: RECT }
 
-/// Bottom-right buttons: Pause/Resume next to Cancel/Close.
+/// Bottom-right buttons: Pause/Resume next to Cancel/Close, tight to the bottom edge so the detail lines above
+/// (in particular a long "current file" name) never run under them.
 fn lay(w: i32, h: i32) -> Lay {
     let pad = ui::sc(24);
     let (bw, bh) = (ui::sc(92), ui::sc(32));
-    let bottom = h - ui::sc(22);
+    let bottom = h - ui::sc(12);
     let cancel = RECT { left: w - pad - bw, top: bottom - bh, right: w - pad, bottom };
     let pause = RECT { left: cancel.left - ui::sc(8) - bw, top: cancel.top, right: cancel.left - ui::sc(8), bottom: cancel.bottom };
     Lay { pause, cancel }
@@ -199,7 +200,7 @@ unsafe fn paint(hw: HWND) {
         current: String::new(), files: 0, total_files: 0, bytes: 0, total_bytes: 0, pct: 0, done: false, cancelled: false, paused: false, speed: 0, eta: None,
     });
     let pad = ui::sc(24);
-    let top = ui::sc(16);
+    let top = ui::sc(10);
     // Heading (operation name) and the big percentage at the right, like Windows 11's file dialog.
     let ofh = SelectObject(dc, f_head);
     let title = if snap.done && snap.cancelled {
@@ -217,7 +218,7 @@ unsafe fn paint(hw: HWND) {
     DeleteObject(f_head as _);
 
     // Progress bar: rounded track with an accent fill (dimmed while paused).
-    let bar_top = top + ui::sc(44);
+    let bar_top = top + ui::sc(38);
     let bar = RECT { left: pad, top: bar_top, right: rc.right - pad, bottom: bar_top + ui::sc(8) };
     ui::fill(dc, bar, winrust_common::style::mix(p.bg, p.text, 0.14), ui::sc(4));
     let w = (bar.right - bar.left) * snap.pct as i32 / 100;
@@ -227,7 +228,7 @@ unsafe fn paint(hw: HWND) {
     }
 
     // Remaining time on the left, transfer speed on the right.
-    let status_top = bar_top + ui::sc(20);
+    let status_top = bar_top + ui::sc(16);
     SelectObject(dc, f_body);
     let eta_lbl = if snap.done {
         String::new()
@@ -245,9 +246,9 @@ unsafe fn paint(hw: HWND) {
         ui::text(dc, &spd, RECT { left: rc.right - pad - ui::sc(170), top: status_top, right: rc.right - pad, bottom: status_top + ui::sc(22) }, p.dim, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
     }
 
-    // Detail lines: files, bytes, current file.
+    // Detail lines: files, bytes, current file — one row each, in flow, well above the buttons.
     SelectObject(dc, f_small);
-    let mut dy = status_top + ui::sc(24);
+    let mut dy = status_top + ui::sc(22);
     if snap.total_files > 0 {
         let line1 = tf!("файлов: {} из {}", "{} of {} files", ja: "{} / {} ファイル", pt: "{} de {} arquivos", zh: "第 {} 个文件，共 {} 个", es: "{} de {} archivos", de: "{} von {} Dateien", fr: "{} sur {} fichiers", tr: "{} / {} dosya", tw: "第 {} 個檔案，共 {} 個", snap.files, snap.total_files);
         ui::text(dc, &line1, RECT { left: pad, top: dy, right: rc.right - pad, bottom: dy + ui::sc(18) }, p.dim, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
@@ -256,10 +257,11 @@ unsafe fn paint(hw: HWND) {
     if snap.total_bytes > 0 {
         let line2 = format!("{} / {}", super::size_text(snap.bytes), super::size_text(snap.total_bytes));
         ui::text(dc, &line2, RECT { left: pad, top: dy, right: rc.right - pad, bottom: dy + ui::sc(18) }, p.dim, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        dy += ui::sc(18);
     }
     if !snap.done && !snap.current.is_empty() {
         let cur = tf!("Текущий файл: {}", "Current file: {}", ja: "現在のファイル: {}", pt: "Arquivo atual: {}", zh: "当前文件：{}", es: "Archivo actual: {}", de: "Aktuelle Datei: {}", fr: "Fichier actuel : {}", tr: "Geçerli dosya: {}", tw: "目前檔案：{}", snap.current);
-        ui::text(dc, &cur, RECT { left: pad, top: rc.bottom - ui::sc(52), right: rc.right - pad, bottom: rc.bottom - ui::sc(30) }, p.dim, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        ui::text(dc, &cur, RECT { left: pad, top: dy, right: rc.right - pad, bottom: dy + ui::sc(20) }, p.dim, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     }
 
     // Buttons: Pause/Resume (running) and Cancel/Close.
