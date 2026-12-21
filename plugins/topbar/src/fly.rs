@@ -573,7 +573,20 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             let mut v = if crate::mac() {
                 let f = filtered();
                 let s = SCROLL.get();
-                (0..start_rows()).filter(|i| s + i < f.len()).map(|i| (app_rect(w, i), Act::App(s + i))).collect()
+                let open = lock_open_group().clone();
+                let apps = lock_apps();
+                let indent = if grid() { 0 } else { sc(FOLDER_HALF_ICON) };
+                (0..start_rows())
+                    .filter(|i| s + i < f.len())
+                    .map(|i| {
+                        let mut rc = app_rect(w, i);
+                        // a row under an expanded folder sits half an icon to the right of the folder row
+                        if indent > 0 && f.get(s + i).and_then(|&ai| apps.get(ai)).is_some_and(|a| is_open_folder_child(a, &open)) {
+                            rc.left += indent;
+                        }
+                        (rc, Act::App(s + i))
+                    })
+                    .collect()
             } else {
                 let layout = start_layout(w);
                 let sy = SCROLL_Y.get();

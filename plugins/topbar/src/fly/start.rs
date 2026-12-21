@@ -373,7 +373,15 @@ pub(super) fn start_step() -> usize {
     if grid() { GRID_COLS } else { 1 }
 }
 
-/// Where the `i`th visible app of Start sits.
+/// Whether `app` is listed under the expanded Start folder `open`.
+pub(super) fn is_open_folder_child(app: &AppEntry, open: &str) -> bool {
+    !app.is_group && !open.is_empty() && group_of(&app.path_str) == Some(open)
+}
+
+/// Apps under an expanded Start folder shift right by half an icon (the macOS style's list icon is 24 px).
+pub(super) const FOLDER_HALF_ICON: i32 = 12;
+
+/// Where the `i`th row of the macOS style's Start list sits.
 pub(super) fn app_rect(w: i32, i: usize) -> RECT {
     if grid() {
         let (c, row, cw) = ((i % GRID_COLS) as i32, (i / GRID_COLS) as i32, (w - 24) / GRID_COLS as i32);
