@@ -221,6 +221,7 @@ fn spawn(h: isize, what: String, f: impl FnOnce(&Progress) -> Result<JobProduct,
         LAST_CANCELLED.store(p.cancelled(), Relaxed);
         *JOB.lock().unwrap() = None;
         RUNNING.store(false, Relaxed);
+        unsafe { super::progress::job_ended(); } // wake the dialog now: it shows the result and closes without a wait for its timer
         let _ = ticker.join();
         let (err, undo, invalidate_undo) = match r {
             Ok(JobProduct::Undo(undo)) => (None, Some(undo), false),

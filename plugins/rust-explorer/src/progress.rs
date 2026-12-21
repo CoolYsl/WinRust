@@ -4,14 +4,14 @@
 //! Pause / Resume and Cancel buttons. It sits in the taskbar like any top-level window, opens above the foreground
 //! window (new operations stack in order) and closes itself shortly after the job completes.
 use super::*;
-use std::{cell::{Cell, RefCell}, ptr, mem::zeroed, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, ptr, mem::zeroed, sync::atomic::{AtomicIsize, Ordering}, time::{Duration, Instant}};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::{
     Foundation::{HWND, LRESULT, RECT},
     Graphics::Gdi::{BeginPaint, DeleteObject, EndPaint, GetSysColorBrush, HDC, HFONT, PAINTSTRUCT, SelectObject, SetBkMode, InvalidateRect, DT_LEFT, DT_RIGHT, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DT_END_ELLIPSIS, TRANSPARENT},
     UI::{Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent}, WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-        IsWindow, KillTimer, LoadCursorW, LoadIconW, RegisterClassW, SetTimer, ShowWindow, SetWindowTextW,
+        IsWindow, KillTimer, LoadCursorW, LoadIconW, PostMessageW, RegisterClassW, SetTimer, ShowWindow, SetWindowTextW,
         SetForegroundWindow, SetWindowPos, SystemParametersInfoW, WNDCLASSW, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
         WM_PAINT, WM_TIMER, WM_LBUTTONDOWN, WM_MOUSEMOVE, WS_CAPTION, WS_EX_APPWINDOW,
         WS_OVERLAPPED, WS_SYSMENU, IDC_ARROW, SPI_GETWORKAREA, HWND_TOPMOST, HWND_NOTOPMOST,
@@ -21,8 +21,9 @@ use windows_sys::Win32::{
 
 const CLASS: &str = "RxProgress";
 const TIMER: usize = 1;
-const LINGER_MS: u64 = 900; // the completed state stays this long before the window closes itself
+const LINGER_MS: u64 = 250; // the completed state stays this long before the window closes itself
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
+const WM_JOB_ENDED: u32 = 0x8000 + 0x51; // posted by a job's worker when it finishes, so the dialog does not wait for its timer
 
 #[derive(Clone)]
 struct Snap {
@@ -40,8 +41,10 @@ struct Snap {
     eta: Option<u64>,
 }
 
+// The window handle is read from the job's worker thread too (to wake the dialog when the job ends), so it is static
+// rather than thread-local.
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
 thread_local! {
-    static WINDOW: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
     static SNAP: RefCell<Option<Snap>> = const { RefCell::new(None) };
     static HOVER: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 Pause/Resume, 2 Cancel/Close
     static TRACKING: Cell<bool> = const { Cell::new(false) };
@@ -62,7 +65,7 @@ pub(super) unsafe fn show(what: &str) {
     SNAP.replace(Some(Snap { what: what.to_string(), current: String::new(), files: 0, total_files: 0, bytes: 0, total_bytes: 0, pct: 0, done: false, cancelled: false, paused: false, speed: 0, eta: None }));
     HOVER.set(0);
     DONE_AT.set(None);
-    let old = WINDOW.get();
+    let old = WINDOW.load(Ordering::Relaxed) as HWND;
     if !old.is_null() && IsWindow(old) != 0 {
         SetWindowTextW(old, w(what).as_ptr());
         ShowWindow(old, SW_SHOW);
@@ -86,11 +89,20 @@ pub(super) unsafe fn show(what: &str) {
     let hw = CreateWindowExW(WS_EX_APPWINDOW, cls.as_ptr(), w(what).as_ptr(),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, x, y, ww, wh, 0 as _, 0 as _, inst, ptr::null());
     if hw.is_null() { return; }
-    WINDOW.set(hw);
+    WINDOW.store(hw as isize, Ordering::Relaxed);
     ui::dark_title(hw);
     SetTimer(hw, TIMER, 120, None);
     ShowWindow(hw, SW_SHOW);
     bring_to_front(hw);
+}
+
+/// Called from a job's worker thread when the job is over: wakes the dialog at once instead of letting it notice on its
+/// next 120 ms timer tick.
+pub(super) unsafe fn job_ended() {
+    let h = WINDOW.load(Ordering::Relaxed) as HWND;
+    if !h.is_null() {
+        PostMessageW(h, WM_JOB_ENDED, 0, 0);
+    }
 }
 
 /// Refresh the snapshot from the running job; when the job is gone, latch the completed state (once); the caller then
@@ -283,31 +295,38 @@ unsafe fn paint(hw: HWND) {
     EndPaint(hw, &ps);
 }
 
+/// Refreshes the dialog from the job: repaints when anything changed, and once the job is over closes the window when
+/// the short completed state has been shown (a one-shot timer wakes it at that moment instead of polling).
+unsafe fn refresh(hw: HWND) {
+    if tick() {
+        InvalidateRect(hw, ptr::null(), 0);
+    }
+    if SNAP.with_borrow(|s| s.as_ref().is_some_and(|s| s.done)) {
+        let since = match DONE_AT.get() {
+            Some(t) => t,
+            None => {
+                let t = Instant::now();
+                DONE_AT.set(Some(t));
+                t
+            }
+        };
+        let linger = Duration::from_millis(LINGER_MS);
+        let elapsed = since.elapsed();
+        if elapsed >= linger {
+            DestroyWindow(hw);
+        } else {
+            SetTimer(hw, TIMER, (linger - elapsed).as_millis().max(1) as u32, None);
+        }
+    }
+}
+
 unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> LRESULT {
     let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
     let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
     match msg {
         WM_PAINT => { paint(hw); 0 },
         WM_ERASEBKGND => 1,
-        WM_TIMER => {
-            if tick() {
-                InvalidateRect(hw, ptr::null(), 0);
-            }
-            if SNAP.with_borrow(|s| s.as_ref().is_some_and(|s| s.done)) {
-                let since = match DONE_AT.get() {
-                    Some(t) => t,
-                    None => {
-                        let t = Instant::now();
-                        DONE_AT.set(Some(t));
-                        t
-                    }
-                };
-                if since.elapsed() >= Duration::from_millis(LINGER_MS) {
-                    DestroyWindow(hw);
-                }
-            }
-            0
-        }
+        WM_TIMER | WM_JOB_ENDED => { refresh(hw); 0 },
         WM_MOUSEMOVE => {
             let mut rc: RECT = zeroed();
             GetClientRect(hw, &mut rc);
@@ -352,7 +371,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> LRES
         }
         WM_DESTROY => {
             KillTimer(hw, TIMER);
-            WINDOW.set(ptr::null_mut());
+            WINDOW.store(0, Ordering::Relaxed);
             SNAP.replace(None);
             DONE_AT.set(None);
             0
