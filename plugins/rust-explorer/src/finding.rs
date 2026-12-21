@@ -789,7 +789,8 @@ pub(super) fn can_calc_folder_sizes(dir: &Path) -> bool {
 /// Shortcut: walks with FindFirstFileEx (no MFT, no cache); a spinning HDD is skipped so walking folders does
 /// not saturate mechanical disks with recursive seeks.
 pub(super) fn folder_sizes(h: HWND, dir: PathBuf, items: Vec<(String, u64)>, max_dirs: Option<usize>) {
-    if items.is_empty() || !can_calc_folder_sizes(&dir) { return; }
+    // a running copy or delete job is using the disks: do not add folder-size walks on top of it
+    if items.is_empty() || !can_calc_folder_sizes(&dir) || jobs::busy() { return; }
     static DIRSIZE_POOL: OnceLock<Arc<Pool>> = OnceLock::new();
     let pool = DIRSIZE_POOL.get_or_init(|| {
         let pool = Arc::new(Pool { q: Mutex::new(WorkQueue { roots: VecDeque::new(), chunks: VecDeque::new(), idle: 0 }), cv: Condvar::new() });

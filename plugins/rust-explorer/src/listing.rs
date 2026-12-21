@@ -460,7 +460,9 @@ pub(super) fn desk_rows_changed() -> bool {
 /// that would block renaming a parent or ejecting a drive.
 // shortcut: network folders (a dead share would stall the window) and FAT drives (no folder times) still need F5
 pub(super) unsafe fn refresh_if_changed(h: HWND) { unsafe {
-    if RENAMING.load(Relaxed) { return; }
+    // a running copy / move / delete already owns the disks and reloads the list when it posts WM_JOB; polling the
+    // folder from the UI thread meanwhile queues metadata calls behind saturated I/O and freezes the window
+    if RENAMING.load(Relaxed) || jobs::busy() { return; }
     let (list, dir) = ST.with_borrow(|st| (st.list, st.dir.clone()));
     if ui::searching() || this_pc(&dir) || in_zip() || sh::is_portable(&dir) || dir.to_string_lossy().starts_with(r"\\") { return; }
     let root: PathBuf = dir.components().take(2).collect();
