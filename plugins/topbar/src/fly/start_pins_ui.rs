@@ -6,6 +6,7 @@ use super::*;
 pub(super) const START_HEADER_H: i32 = 34;
 pub(super) const PIN_H: i32 = 86;
 pub(super) const LIST_H: i32 = 40;
+pub(super) const FOLDER_INDENT: i32 = 24; // apps under an expanded Start folder shift right, so the folder reads as their parent
 const RECENT_H: i32 = 64;
 pub(super) const LETTER_H: i32 = 24;
 pub(super) const SECTION_GAP: i32 = 20;
@@ -291,9 +292,12 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
         let open_folder = lock_open_group().clone();
         let mut last_bucket: Option<String> = None;
         for (idx, &ai) in f.iter().enumerate().skip(recent_count) {
+            let mut left = 12;
             if let Some(app) = apps.get(ai) {
                 let is_folder_child = !app.is_group && !open_folder.is_empty() && group_of(&app.path_str) == Some(open_folder.as_str());
-                if !is_folder_child {
+                if is_folder_child {
+                    left += FOLDER_INDENT;
+                } else {
                     let bucket = letter_bucket(&app.name);
                     if last_bucket.as_deref() != Some(bucket.as_str()) {
                         nodes.push(StartNode::LetterHeader { label: bucket.clone(), top: y, bottom: y + LETTER_H });
@@ -302,7 +306,7 @@ pub(super) fn start_layout(w: i32) -> StartLayout {
                     }
                 }
             }
-            nodes.push(StartNode::AppRow { idx, left: 12, top: y, right: w - 12, bottom: y + LIST_H, tile: false });
+            nodes.push(StartNode::AppRow { idx, left, top: y, right: w - 12, bottom: y + LIST_H, tile: false });
             y += LIST_H;
         }
     } else {
