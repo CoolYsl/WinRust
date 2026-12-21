@@ -11,7 +11,7 @@ The file manager, Recycle Bin and desktop. `main.rs` holds types, shared state, 
 | `desk_icons.rs` | High-DPI desktop shell icon extraction (SHIL_LARGE / EXTRALARGE / JUMBO with GDI+ bicubic scaling) and translu |
 | `desk_metrics.rs` | Desktop icon metrics: the icon size, the grid cell and the label font, in DIP. |
 | `desktop.rs` | the desktop: icon options and its background menu. |
-| `details.rs` | the details pane on the right of the list (icon, name, type / size / location / date modified, Properties button), toggled from the toolbar. |
+| `details.rs` | the details pane on the right of the list (icon, name, type / size / location / date modified, Properties button; folders without size; selectable text), toggled from the toolbar. |
 | `edits.rs` | the subclassed edit boxes. |
 | `explorer_pins.rs` | Windows Explorer's pinned Quick access folders, read from its `.automaticDestinations-ms` Jump List (`DestList` stream) so a first run can import them (#1109). |
 | `finding.rs` | search, folder sizes and network drives. |

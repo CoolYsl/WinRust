@@ -1,13 +1,16 @@
 //! The details pane on the right of the file list: the selected item's icon, name and details (type, size, location and
 //! date modified), with a Properties button at the bottom, like Windows Explorer's details pane. Pictures and icons show
 //! their own image fitted into a wide preview area (its width follows the pane) and their pixel size instead of the type
-//! icon. Toggled from the toolbar (ui.rs `SIDE`); its state is remembered in %APPDATA%\rust-explorer\details-pane. The
-//! left edge is a drag grip that resizes the pane like the navigation pane's splitter.
+//! icon. The name wraps to its full length and the fields follow it; a long location wraps to two lines; folders have no
+//! size field. Text can be selected with the mouse and copied (Ctrl+C / Ctrl+A), captions excluded; overflowing content
+//! scrolls with the wheel. Toggled from the toolbar (ui.rs `SIDE`); its state is remembered in
+//! %APPDATA%\rust-explorer\details-pane. The left edge is a drag grip that resizes the pane like the navigation pane's
+//! splitter.
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
 use super::ui::{pal, sc, ui_face};
 use std::{cell::Cell, path::Path, sync::{Mutex, OnceLock, atomic::{AtomicU64, Ordering as Ord}, mpsc}};
-use windows_sys::Win32::{Graphics::Gdi::*, UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent}};
+use windows_sys::Win32::{Graphics::Gdi::*, UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_A, VK_CONTROL, VK_ESCAPE}};
 
 const PROP_KEY: i32 = 7100; // hover / press easing key of the Properties button
 const GRIP_KEY: i32 = 7200; // hover easing key of the left-edge drag grip (its own window's hover map)
@@ -24,12 +27,26 @@ const BTN_W_DIP: i32 = 120; // the Properties button keeps this width whatever t
 const ICON_DIP: i32 = 48; // square of a type icon
 const PIC_H_DIP: i32 = 168; // tallest the picture preview area gets (its width follows the pane)
 const PIC_STEP_DIP: i32 = 32; // the preview width snaps to this so dragging the pane does not re-decode every pixel
+const NAME_LINE_DIP: i32 = 20; // one wrapped line of the file name
+const VALUE_LINE_DIP: i32 = 18; // one wrapped line of a field value
+const CAPTION_DIP: i32 = 15; // one field caption
+const MAX_VALUE_LINES: usize = 2; // a long value (a path) wraps to at most two lines
 
 /// One decoded preview: the picture fitted into `px`, and the picture's own pixel size (None if it could not be read).
 struct Preview { seq: u64, path: PathBuf, px: i32, bmp: isize, dims: Option<(u32, u32)> }
 /// What the picture area draws right now.
+#[derive(Clone, Copy)]
 enum Shown { Pending, Failed, Image(isize) }
 struct PreviewReq { seq: u64, hwnd: isize, path: PathBuf, px: i32 }
+
+/// A text selection in the pane: offsets into the flattened selectable text, plus that text so a repaint with another
+/// item drops the stale selection.
+#[derive(Clone)]
+struct Selection { anchor: usize, focus: usize, text: Vec<char> }
+
+fn sel_range(s: &Selection) -> (usize, usize) {
+    if s.anchor <= s.focus { (s.anchor, s.focus) } else { (s.focus, s.anchor) }
+}
 
 static PREVIEW_GEN: AtomicU64 = AtomicU64::new(0);
 static PREVIEW_TX: OnceLock<mpsc::Sender<PreviewReq>> = OnceLock::new();
@@ -46,6 +63,12 @@ thread_local! {
     static ICON: RefCell<Option<(i32, i32, isize)>> = const { RefCell::new(None) }; // (image index, px, HBITMAP) of the icon shown
     static PREVIEW: RefCell<Option<Preview>> = const { RefCell::new(None) }; // the picture preview on screen
     static PREVIEW_ASKED: RefCell<Option<(PathBuf, i32)>> = const { RefCell::new(None) }; // the (path, px) last requested
+    static SELECTION: RefCell<Option<Selection>> = const { RefCell::new(None) }; // selected text in the pane (None: none)
+    static SEL_DRAG: Cell<bool> = const { Cell::new(false) }; // the pointer is dragging out a selection
+    static TEXT_HOT: Cell<bool> = const { Cell::new(false) }; // the pointer rests on selectable text
+    static SCROLL: Cell<i32> = const { Cell::new(0) }; // pixels the text area is scrolled down (when the name / fields overflow)
+    static MAX_SCROLL: Cell<i32> = const { Cell::new(0) }; // largest useful SCROLL of the current layout
+    static CONTENT_KEY: RefCell<Option<String>> = const { RefCell::new(None) }; // the item the pane shows, to reset SCROLL on change
 }
 
 fn marker() -> PathBuf { place_file().with_file_name("details-pane") }
@@ -307,7 +330,8 @@ fn snapshot() -> Info {
         if pic {
             if let Some((w, h)) = preview_dims(&path) { fields.push(Field { cap: resolution_label(), val: format!("{w} × {h}") }); }
         }
-        if !*is_dir || *size > 0 { fields.push(Field { cap: size_label(), val: size_text(*size) }); }
+        // a folder has no meaningful size (its row size is only an optional, often unknown, folder-size total)
+        if !*is_dir { fields.push(Field { cap: size_label(), val: size_text(*size) }); }
         fields.push(Field { cap: location_label(), val: location_of(&path) });
         let date = date_text(*time);
         if !date.is_empty() { fields.push(Field { cap: modified_label(), val: date }); }
@@ -399,6 +423,320 @@ unsafe fn paint_image(dc: HDC, bmp: HBITMAP, x: i32, y: i32, bw: i32, bh: i32) {
 
 fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
 
+// ---------- text layout, selection and painting ----------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextKind { Name, Caption, Value }
+
+fn line_h(kind: TextKind) -> i32 {
+    match kind {
+        TextKind::Name => sc(NAME_LINE_DIP),
+        TextKind::Caption => sc(CAPTION_DIP),
+        TextKind::Value => sc(VALUE_LINE_DIP),
+    }
+}
+
+/// One drawn line of a text block: the character range (within the block) and where it sits.
+struct TLine { start: usize, end: usize, y: i32, w: i32, ellipsis: bool }
+
+struct TextBlock {
+    kind: TextKind,
+    chars: Vec<char>,
+    selectable: bool,
+    flat_start: usize, // offset in PaneLayout::flat (selectable blocks only)
+    x: i32,
+    lines: Vec<TLine>,
+}
+
+/// What the pane paints and hit-tests: the fonts, the text blocks in top-to-bottom order and the flattened selectable
+/// text the selection offsets point into.
+struct PaneLayout {
+    fonts: [HFONT; 3], // Name, Caption, Value
+    blocks: Vec<TextBlock>,
+    flat: Vec<char>,
+    right: i32,
+    clip_top: i32, // the text area between the preview / icon and the Properties button
+    clip_bottom: i32,
+    total_h: i32, // height of all text content (for scrolling)
+    scroll: i32,
+}
+
+impl Drop for PaneLayout {
+    fn drop(&mut self) {
+        unsafe { for f in self.fonts { DeleteObject(f); } }
+    }
+}
+
+struct Geo { pad: i32, right: i32, btn: RECT, content_top: i32, content_bottom: i32, icon_px: i32, pic_w: i32, pic_h: i32, shown: Shown, scroll: i32 }
+
+fn content_key(info: &Info) -> String {
+    let mut k = info.path.to_string_lossy().into_owned();
+    k.push('\0');
+    k.push_str(&info.name);
+    for f in &info.fields {
+        k.push('\0');
+        k.push_str(f.cap);
+        k.push('\0');
+        k.push_str(&f.val);
+    }
+    k
+}
+
+/// Resets the scroll when the pane shows another item; the same item keeps its scroll position across repaints.
+fn sync_scroll(info: &Info) {
+    let key = content_key(info);
+    let changed = CONTENT_KEY.with_borrow_mut(|k| {
+        if k.as_deref() == Some(key.as_str()) { false } else { *k = Some(key); true }
+    });
+    if changed { SCROLL.set(0); }
+}
+
+unsafe fn geo_for(h: HWND, cr: RECT, info: &Info) -> Geo {
+    sync_scroll(info);
+    let pad = sc(16);
+    let right = (cr.right - pad).max(pad + 1);
+    let btn = btn_rect(cr);
+    let icon_px = sc(ICON_DIP);
+    let avail = (cr.right - pad * 2).max(1);
+    let step = sc(PIC_STEP_DIP).max(1);
+    let pic_w = ((avail / step).max(1) * step).min(avail);
+    let pic_h = (pic_w * 3 / 4).min(sc(PIC_H_DIP));
+    let shown = if info.pic { shown_preview(h, &info.path, pic_w.max(pic_h)) } else { Shown::Failed };
+    let area_h = if info.pic { match shown { Shown::Failed => icon_px, _ => pic_h } } else { icon_px };
+    let content_top = pad + area_h + sc(10);
+    let content_bottom = btn.top - sc(8);
+    Geo { pad, right, btn, content_top, content_bottom, icon_px, pic_w, pic_h, shown, scroll: SCROLL.get() }
+}
+
+/// Width in pixels of `chars` in `font` (the DC font is restored afterwards).
+unsafe fn measure_chars(dc: HDC, font: HFONT, chars: &[char]) -> i32 {
+    if chars.is_empty() { return 0; }
+    let s: String = chars.iter().collect();
+    let wide = w(&s);
+    let mut sz: SIZE = std::mem::zeroed();
+    let old = SelectObject(dc, font);
+    GetTextExtentPoint32W(dc, wide.as_ptr(), wide.len() as i32 - 1, &mut sz);
+    SelectObject(dc, old);
+    sz.cx
+}
+
+/// A place where a wrapped line may break after the character: spaces, path separators and dashes.
+fn break_after(c: char) -> bool { c.is_whitespace() || matches!(c, '\\' | '/' | '-') }
+
+/// Greedy line wrapping for `chars` in `font` within `max_w` pixels: breaks at a space / path separator when possible,
+/// otherwise anywhere (CJK names and long paths without spaces still wrap).
+unsafe fn wrap_text(dc: HDC, font: HFONT, chars: &[char], max_w: i32) -> Vec<(usize, usize)> {
+    let n = chars.len();
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < n {
+        if chars[start] == '\n' { out.push((start, start)); start += 1; continue; }
+        let mut i = start + 1; // always at least one character per line
+        let mut last_break = break_after(chars[start]).then_some(start + 1);
+        while i < n && chars[i] != '\n' {
+            if measure_chars(dc, font, &chars[start..=i]) > max_w { break; }
+            i += 1;
+            if break_after(chars[i - 1]) { last_break = Some(i); }
+        }
+        if i >= n || chars[i] == '\n' {
+            out.push((start, i));
+            start = if i < n { i + 1 } else { n };
+        } else {
+            let end = last_break.filter(|&b| b > start && b <= i).unwrap_or(i);
+            out.push((start, end));
+            start = end;
+        }
+    }
+    out
+}
+
+/// Wraps `chars` into at most `max_lines` lines; when more text remains, the last line ends with an ellipsis.
+unsafe fn wrap_limited(dc: HDC, font: HFONT, chars: &[char], max_w: i32, max_lines: usize) -> Vec<(usize, usize, bool)> {
+    if max_lines == 0 { return vec![]; }
+    let mut lines = wrap_text(dc, font, chars, max_w);
+    if lines.len() <= max_lines { return lines.into_iter().map(|(s, e)| (s, e, false)).collect(); }
+    lines.truncate(max_lines);
+    let s = lines.last().map_or(0, |l| l.0);
+    let ell_w = measure_chars(dc, font, &['…']);
+    let mut end = s;
+    while end < chars.len() {
+        if measure_chars(dc, font, &chars[s..=end]) + ell_w > max_w { break; }
+        end += 1;
+    }
+    lines[..max_lines - 1].iter().map(|&(a, b)| (a, b, false)).chain([(s, end, true)]).collect()
+}
+
+unsafe fn build_layout(dc: HDC, info: &Info, geo: &Geo) -> PaneLayout {
+    let fonts = [ui::font(15, 600, ui_face()) as HFONT, ui::font(11, 400, ui_face()) as HFONT, ui::font(13, 400, ui_face()) as HFONT];
+    let max_w = (geo.right - geo.pad).max(1);
+    let mut blocks: Vec<TextBlock> = Vec::new();
+    let mut flat: Vec<char> = Vec::new();
+    let start_y = geo.content_top - geo.scroll;
+    let mut y = start_y;
+    // the name wraps to as many lines as it needs; the fields below move down with it
+    let name_h = line_h(TextKind::Name);
+    let name_chars: Vec<char> = info.name.chars().collect();
+    let mut name_lines = Vec::new();
+    for (s, e) in wrap_text(dc, fonts[0], &name_chars, max_w) {
+        let w = measure_chars(dc, fonts[0], &name_chars[s..e]);
+        name_lines.push(TLine { start: s, end: e, y, w, ellipsis: false });
+        y += name_h;
+    }
+    if !name_lines.is_empty() {
+        if !flat.is_empty() { flat.push('\n'); }
+        let flat_start = flat.len();
+        flat.extend_from_slice(&name_chars);
+        blocks.push(TextBlock { kind: TextKind::Name, chars: name_chars, selectable: true, flat_start, x: geo.pad, lines: name_lines });
+        y += sc(10);
+    }
+    let cap_h = line_h(TextKind::Caption);
+    let val_h = line_h(TextKind::Value);
+    for f in &info.fields {
+        let cap_chars: Vec<char> = f.cap.chars().collect();
+        let cap_w = measure_chars(dc, fonts[1], &cap_chars);
+        blocks.push(TextBlock { kind: TextKind::Caption, chars: cap_chars.clone(), selectable: false, flat_start: 0, x: geo.pad, lines: vec![TLine { start: 0, end: cap_chars.len(), y, w: cap_w, ellipsis: false }] });
+        y += cap_h;
+        let val_chars: Vec<char> = f.val.chars().collect();
+        let wraps = wrap_limited(dc, fonts[2], &val_chars, max_w, MAX_VALUE_LINES);
+        if !flat.is_empty() { flat.push('\n'); }
+        let flat_start = flat.len();
+        flat.extend_from_slice(&val_chars);
+        let mut lines = Vec::new();
+        for (s, e, ell) in wraps {
+            let mut w = measure_chars(dc, fonts[2], &val_chars[s..e]);
+            if ell { w += measure_chars(dc, fonts[2], &['…']); }
+            lines.push(TLine { start: s, end: e, y, w, ellipsis: ell });
+            y += val_h;
+        }
+        blocks.push(TextBlock { kind: TextKind::Value, chars: val_chars, selectable: true, flat_start, x: geo.pad, lines });
+        y += sc(6);
+    }
+    let total_h = (y - start_y - sc(6)).max(0);
+    PaneLayout { fonts, blocks, flat, right: geo.right, clip_top: geo.content_top, clip_bottom: geo.content_bottom, total_h, scroll: geo.scroll }
+}
+
+/// Character boundary in `line` nearest to client `x`.
+unsafe fn char_at_x(dc: HDC, font: HFONT, b: &TextBlock, line: &TLine, x: i32) -> usize {
+    if x <= b.x { return line.start; }
+    let dx = x - b.x;
+    let chars = &b.chars[line.start..line.end];
+    let mut prev = 0;
+    for i in 1..=chars.len() {
+        let w = measure_chars(dc, font, &chars[..i]);
+        if w >= dx {
+            return line.start + if dx - prev <= w - dx { i - 1 } else { i };
+        }
+        prev = w;
+    }
+    line.end
+}
+
+/// Selectable text offset under (x, y). `must_inside` requires the point to be on a text line (to start a selection);
+/// otherwise the nearest line is used (dragging past the text clamps to its start / end).
+unsafe fn hit_text(dc: HDC, l: &PaneLayout, x: i32, y: i32, must_inside: bool) -> Option<usize> {
+    let mut best: Option<(i32, usize)> = None;
+    for b in &l.blocks {
+        if !b.selectable { continue; }
+        let font = l.fonts[b.kind as usize];
+        let lh = line_h(b.kind);
+        for line in &b.lines {
+            let (top, bottom) = (line.y, line.y + lh);
+            if bottom <= l.clip_top || top >= l.clip_bottom { continue; }
+            if must_inside {
+                if y >= top && y < bottom && x >= b.x && x <= b.x + line.w {
+                    return Some(b.flat_start + char_at_x(dc, font, b, line, x));
+                }
+            } else {
+                let dy = (y - (top + bottom) / 2).abs();
+                if best.is_none_or(|(bd, _)| dy < bd) {
+                    best = Some((dy, b.flat_start + char_at_x(dc, font, b, line, x)));
+                }
+            }
+        }
+    }
+    if must_inside { None } else { best.map(|(_, off)| off) }
+}
+
+unsafe fn layout_at(h: HWND, dc: HDC, cr: RECT) -> PaneLayout {
+    let info = snapshot();
+    let geo = geo_for(h, cr, &info);
+    build_layout(dc, &info, &geo)
+}
+
+/// Hit-tests the current pane content; also returns the flattened selectable text to snapshot into the selection.
+unsafe fn hit_at(h: HWND, cr: RECT, x: i32, y: i32, must_inside: bool) -> Option<(usize, Vec<char>)> {
+    let dc = GetDC(h);
+    let res = {
+        let l = layout_at(h, dc, cr);
+        hit_text(dc, &l, x, y, must_inside).map(|off| (off, l.flat.clone()))
+    };
+    ReleaseDC(h, dc);
+    res
+}
+
+/// The active selection when it still belongs to this layout (text unchanged); a stale one is dropped.
+fn current_selection(l: &PaneLayout) -> Option<(usize, usize)> {
+    let cur = SELECTION.with_borrow(|s| s.as_ref().map(|s| (s.text == l.flat, sel_range(s))));
+    match cur {
+        Some((true, (a, b))) => {
+            let n = l.flat.len();
+            let (a, b) = (a.min(n), b.min(n));
+            (a < b).then_some((a, b))
+        }
+        Some((false, _)) => { SELECTION.with_borrow_mut(|s| *s = None); None }
+        None => None,
+    }
+}
+
+fn clear_selection() -> bool { SELECTION.with_borrow_mut(|s| s.take().is_some()) }
+
+unsafe fn copy_selection(h: HWND) -> bool {
+    let text = SELECTION.with_borrow(|s| s.as_ref().and_then(|s| {
+        let (a, b) = sel_range(s);
+        let (a, b) = (a.min(s.text.len()), b.min(s.text.len()));
+        (a < b).then(|| s.text[a..b].iter().collect::<String>())
+    }));
+    if let Some(t) = text {
+        if !t.is_empty() {
+            let _ = sh::clip_text(h as _, &t);
+            return true;
+        }
+    }
+    false
+}
+
+unsafe fn select_all(h: HWND) -> bool {
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(h, &mut cr);
+    let dc = GetDC(h);
+    let res = {
+        let l = layout_at(h, dc, cr);
+        if l.flat.is_empty() { false } else {
+            SELECTION.with_borrow_mut(|s| *s = Some(Selection { anchor: 0, focus: l.flat.len(), text: l.flat.clone() }));
+            true
+        }
+    };
+    ReleaseDC(h, dc);
+    res
+}
+
+/// Text colour on the accent selection highlight: white on a dark accent, black on a light one.
+fn sel_fg() -> u32 {
+    let a = pal().accent;
+    let lum = ((a & 0xFF) * 299 + ((a >> 8) & 0xFF) * 587 + ((a >> 16) & 0xFF) * 114) / 1000;
+    if lum > 150 { 0x0000_0000 } else { 0x00FF_FFFF }
+}
+
+unsafe fn draw_chars(dc: HDC, font: HFONT, chars: &[char], x: i32, y: i32, lh: i32, color: u32) {
+    if chars.is_empty() { return; }
+    let s: String = chars.iter().collect();
+    let wide = w(&s);
+    let mut r = RECT { left: x, top: y, right: x + sc(4000), bottom: y + lh };
+    SelectObject(dc, font);
+    SetTextColor(dc, color);
+    DrawTextW(dc, wide.as_ptr(), -1, &mut r, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+}
+
 unsafe fn paint(h: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let wdc = BeginPaint(h, &mut ps);
@@ -419,59 +757,88 @@ unsafe fn paint(h: HWND) {
     ui::fill(dc, RECT { left: 0, top: 0, right: gw, bottom: cr.bottom }, ui::mix(pal().line, pal().accent, grip), 0);
 
     let info = snapshot();
-    let pad = sc(16);
-    let right = (cr.right - pad).max(pad + 1);
-    let btn = btn_rect(cr);
-    let content_bottom = btn.top - sc(12);
-
+    let mut geo = geo_for(h, cr, &info);
     // pictures and .ico files fill a wide preview area: its width follows the pane in 32 DIP steps, its height is
     // capped and narrows with it; other files show their 48 DIP type icon
-    let icon_px = sc(ICON_DIP);
-    let avail = (cr.right - pad * 2).max(1);
-    let step = sc(PIC_STEP_DIP).max(1);
-    let pic_w = (avail / step).max(1) * step;
-    let pic_w = if pic_w > avail { avail } else { pic_w };
-    let pic_h = (pic_w * 3 / 4).min(sc(PIC_H_DIP));
-    let area_h = if info.pic {
-        let px = pic_w.max(pic_h);
-        match shown_preview(h, &info.path, px) {
-            Shown::Image(b) => { paint_image(dc, b as HBITMAP, pad, pad, pic_w, pic_h); pic_h }
-            Shown::Failed => { paint_icon(dc, info.icon, pad, pad, icon_px); icon_px }
-            Shown::Pending => pic_h,
+    if info.pic {
+        match geo.shown {
+            Shown::Image(b) => paint_image(dc, b as HBITMAP, geo.pad, geo.pad, geo.pic_w, geo.pic_h),
+            Shown::Failed => paint_icon(dc, info.icon, geo.pad, geo.pad, geo.icon_px),
+            Shown::Pending => {}
         }
     } else {
-        paint_icon(dc, info.icon, pad, pad, icon_px);
-        icon_px
-    };
-
-    let (f_name, f_cap, f_val) = (ui::font(15, 600, ui_face()) as HFONT, ui::font(11, 400, ui_face()) as HFONT, ui::font(13, 400, ui_face()) as HFONT);
-    // the name, wrapped, under the picture / icon
-    let mut y = pad + area_h + sc(12);
-    let wide = w(&info.name);
-    SelectObject(dc, f_name);
-    let mut nr = RECT { left: pad, top: 0, right, bottom: 0 };
-    DrawTextW(dc, wide.as_ptr(), -1, &mut nr, DT_CALCRECT | DT_LEFT | DT_NOPREFIX | DT_WORDBREAK);
-    let name_h = (nr.bottom - nr.top).max(0).min(sc(66)).min((content_bottom - y).max(0));
-    if name_h > 0 {
-        let mut r = RECT { left: pad, top: y, right, bottom: y + name_h };
-        SetTextColor(dc, pal().text);
-        DrawTextW(dc, wide.as_ptr(), -1, &mut r, DT_LEFT | DT_NOPREFIX | DT_WORDBREAK);
-        y += name_h + sc(14);
+        paint_icon(dc, info.icon, geo.pad, geo.pad, geo.icon_px);
     }
 
-    // captions and values, one field per two lines
-    for f in &info.fields {
-        if y + sc(16) + sc(19) > content_bottom { break; }
-        SelectObject(dc, f_cap);
-        ui::text(dc, f.cap, RECT { left: pad, top: y, right, bottom: y + sc(16) }, pal().dim, DT_LEFT);
-        y += sc(16);
-        SelectObject(dc, f_val);
-        ui::text(dc, &f.val, RECT { left: pad, top: y, right, bottom: y + sc(19) }, pal().text, DT_LEFT);
-        y += sc(19) + sc(9);
+    let mut layout = build_layout(dc, &info, &geo);
+    let view_h = (layout.clip_bottom - layout.clip_top).max(1);
+    let max_scroll = (layout.total_h - view_h).max(0);
+    MAX_SCROLL.set(max_scroll);
+    if layout.scroll > max_scroll {
+        SCROLL.set(max_scroll);
+        geo.scroll = max_scroll;
+        drop(layout);
+        layout = build_layout(dc, &info, &geo);
+    }
+    let sel = current_selection(&layout);
+    let sel_fg = sel_fg();
+    let save = SaveDC(dc);
+    IntersectClipRect(dc, 0, layout.clip_top, cr.right, layout.clip_bottom);
+    for b in &layout.blocks {
+        match b.kind {
+            TextKind::Caption => {
+                if let Some(line) = b.lines.first() {
+                    let text: String = b.chars.iter().collect();
+                    ui::text(dc, &text, RECT { left: b.x, top: line.y, right: layout.right, bottom: line.y + line_h(TextKind::Caption) }, pal().dim, DT_LEFT);
+                }
+            }
+            TextKind::Name | TextKind::Value => {
+                let font = layout.fonts[b.kind as usize];
+                let lh = line_h(b.kind);
+                let local = sel.filter(|_| b.selectable)
+                    .map(|(s, e)| (s.saturating_sub(b.flat_start).min(b.chars.len()), e.saturating_sub(b.flat_start).min(b.chars.len())))
+                    .filter(|(s, e)| s < e);
+                for line in &b.lines {
+                    let (ls, le) = match local { Some((s, e)) => (s.max(line.start), e.min(line.end)), None => (line.end, line.end) };
+                    let color = pal().text;
+                    let mut cx = b.x;
+                    if ls < le {
+                        let pre_w = measure_chars(dc, font, &b.chars[line.start..ls]);
+                        let sel_w = measure_chars(dc, font, &b.chars[ls..le]);
+                        let hl = RECT { left: b.x + pre_w, top: line.y + sc(1), right: b.x + pre_w + sel_w, bottom: line.y + lh - sc(1) };
+                        let br = CreateSolidBrush(pal().accent);
+                        FillRect(dc, &hl, br);
+                        DeleteObject(br);
+                        for (seg, c) in [(&b.chars[line.start..ls], color), (&b.chars[ls..le], sel_fg), (&b.chars[le..line.end], color)] {
+                            if seg.is_empty() { continue; }
+                            draw_chars(dc, font, seg, cx, line.y, lh, c);
+                            cx += measure_chars(dc, font, seg);
+                        }
+                    } else {
+                        let seg = &b.chars[line.start..line.end];
+                        if !seg.is_empty() {
+                            draw_chars(dc, font, seg, cx, line.y, lh, color);
+                            cx += measure_chars(dc, font, seg);
+                        }
+                    }
+                    if line.ellipsis { draw_chars(dc, font, &['…'], cx, line.y, lh, color); }
+                }
+            }
+        }
+    }
+    RestoreDC(dc, save);
+    // a slim indicator on the right when the name and fields are taller than the pane
+    if max_scroll > 0 {
+        let track_h = view_h;
+        let thumb_h = ((track_h as f32 * view_h as f32 / layout.total_h.max(1) as f32).round() as i32).clamp(sc(24), track_h);
+        let thumb_y = layout.clip_top + (((track_h - thumb_h) as f32 * layout.scroll as f32 / max_scroll as f32).round() as i32);
+        let r = RECT { left: cr.right - sc(7), top: thumb_y, right: cr.right - sc(3), bottom: thumb_y + thumb_h };
+        ui::fill(dc, r, ui::mix(pal().line, pal().text, 0.3), sc(2));
     }
 
     // the Properties button at the bottom: a bordered button, filled on hover, lit in the accent on click
-    SelectObject(dc, f_val);
+    let btn = geo.btn;
+    SelectObject(dc, layout.fonts[2]);
     let on = HOVER.get() && info.can_props;
     let (t, p) = if info.can_props { (ui::hover_amt(PROP_KEY, on), ui::press_amt(PROP_KEY)) } else { (0.0, 0.0) };
     let edge = if info.can_props { pal().line } else { ui::mix(pal().line, pal().bg, 0.4) };
@@ -480,9 +847,9 @@ unsafe fn paint(h: HWND) {
     let base = if info.can_props { ui::mix(ui::mix(ui::pill(), pal().hover, t), pal().accent, 0.35 * p) } else { ui::mix(ui::pill(), pal().bg, 0.3) };
     ui::fill(dc, inner, base, sc(7));
     ui::text(dc, properties_label(), btn, if info.can_props { pal().text } else { ui::off() }, DT_CENTER);
+    drop(layout);
 
     BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
-    for f in [f_name, f_cap, f_val] { DeleteObject(f); }
     SelectObject(dc, old);
     DeleteObject(bmp);
     DeleteDC(dc);
@@ -534,6 +901,19 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             0
         }
         WM_TIMER if wp == 4 => { InvalidateRect(h, ptr::null(), 0); 0 }
+        WM_MOUSEWHEEL => {
+            let delta = ((wp >> 16) & 0xFFFF) as i16 as i32;
+            let max = MAX_SCROLL.get();
+            if max > 0 && delta != 0 {
+                let cur = SCROLL.get();
+                let next = (cur - delta / 120 * sc(36)).clamp(0, max);
+                if next != cur {
+                    SCROLL.set(next);
+                    InvalidateRect(h, ptr::null(), 0);
+                }
+            }
+            0
+        }
         // the preview worker finished: keep it when its (path, px) is still the one on screen
         WM_PREVIEW => {
             let res = PREVIEW_DONE.lock().ok().and_then(|mut d| d.take());
@@ -560,14 +940,26 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             }
             let mut cr: RECT = std::mem::zeroed();
             GetClientRect(h, &mut cr);
+            if SEL_DRAG.get() {
+                if let Some((off, _)) = hit_at(h, cr, x, y, false) {
+                    let changed = SELECTION.with_borrow_mut(|s| match s.as_mut() {
+                        Some(s) if s.focus != off => { s.focus = off; true }
+                        _ => false,
+                    });
+                    if changed { InvalidateRect(h, ptr::null(), 0); }
+                }
+                return 0;
+            }
             let over = inside(&btn_rect(cr), x, y);
             let grip = on_grip(&cr, x);
+            TEXT_HOT.set(hit_at(h, cr, x, y, true).is_some());
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
             if HOVER.replace(over) != over || GRIP_HOT.replace(grip) != grip { InvalidateRect(h, ptr::null(), 0); }
             0
         }
         WM_MOUSELEAVE => {
+            TEXT_HOT.set(false);
             if HOVER.replace(false) | GRIP_HOT.replace(false) { InvalidateRect(h, ptr::null(), 0); }
             0
         }
@@ -580,6 +972,10 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 GetClientRect(h, &mut cr);
                 if DRAG.get().is_some() || on_grip(&cr, pt.x) {
                     SetCursor(LoadCursorW(ptr::null_mut(), IDC_SIZEWE));
+                    return 1;
+                }
+                if SEL_DRAG.get() || TEXT_HOT.get() {
+                    SetCursor(LoadCursorW(ptr::null_mut(), IDC_IBEAM));
                     return 1;
                 }
             }
@@ -606,6 +1002,16 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                     UpdateWindow(h);
                     properties(&info.path);
                 }
+            } else {
+                SetFocus(h);
+                if let Some((off, text)) = hit_at(h, cr, x, y, true) {
+                    SELECTION.with_borrow_mut(|s| *s = Some(Selection { anchor: off, focus: off, text }));
+                    SEL_DRAG.set(true);
+                    SetCapture(h);
+                    InvalidateRect(h, ptr::null(), 0);
+                } else if clear_selection() {
+                    InvalidateRect(h, ptr::null(), 0);
+                }
             }
             0
         }
@@ -614,6 +1020,17 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 ReleaseCapture();
                 finish_drag(h, start_x, start_w);
             }
+            if SEL_DRAG.take() {
+                ReleaseCapture();
+                let mut cr: RECT = std::mem::zeroed();
+                GetClientRect(h, &mut cr);
+                if let Some((off, _)) = hit_at(h, cr, x, y, false) {
+                    SELECTION.with_borrow_mut(|s| { if let Some(s) = s.as_mut() { s.focus = off; } });
+                }
+                let empty = SELECTION.with_borrow(|s| s.as_ref().is_none_or(|s| s.anchor == s.focus));
+                if empty { SELECTION.with_borrow_mut(|s| *s = None); }
+                InvalidateRect(h, ptr::null(), 0);
+            }
             0
         }
         // the capture went elsewhere (Alt+Tab, a popup): the drag ends at the last width
@@ -621,13 +1038,41 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             if let Some((start_x, start_w)) = DRAG.take() {
                 finish_drag(h, start_x, start_w);
             }
+            if SEL_DRAG.take() {
+                let empty = SELECTION.with_borrow(|s| s.as_ref().is_none_or(|s| s.anchor == s.focus));
+                if empty { SELECTION.with_borrow_mut(|s| *s = None); }
+                InvalidateRect(h, ptr::null(), 0);
+            }
             0
         }
+        WM_KEYDOWN => {
+            let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+            let vk = wp as u16;
+            if ctrl && vk == VK_A {
+                if select_all(h) { InvalidateRect(h, ptr::null(), 0); }
+                return 0;
+            }
+            if ctrl && vk == 0x43 /* C */ {
+                if copy_selection(h) { return 0; }
+            }
+            if vk == VK_ESCAPE {
+                if clear_selection() { InvalidateRect(h, ptr::null(), 0); }
+                return 0;
+            }
+            DefWindowProcW(h, m, wp, lp)
+        }
+        WM_COPY => { copy_selection(h); 0 }
         WM_DESTROY => {
             if DRAG.take().is_some() {
                 KillTimer(h, TIMER_DRAG);
                 ui::timer_precise(false);
             }
+            SEL_DRAG.set(false);
+            TEXT_HOT.set(false);
+            SELECTION.with_borrow_mut(|s| *s = None);
+            SCROLL.set(0);
+            MAX_SCROLL.set(0);
+            CONTENT_KEY.with_borrow_mut(|k| *k = None);
             PENDING.set(None);
             PREVIEW_GEN.fetch_add(1, Ord::Relaxed); // a decode still on its way is stale now
             PREVIEW_ASKED.with_borrow_mut(|a| *a = None);
