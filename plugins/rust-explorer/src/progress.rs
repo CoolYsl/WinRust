@@ -122,9 +122,19 @@ unsafe fn tick() -> bool {
     } else {
         let mut changed = false;
         let cancelled = jobs::last_cancelled();
+        let last = jobs::finished();
         SNAP.with_borrow_mut(|s| {
             if let Some(snap) = s.as_mut() {
                 if !snap.done {
+                    if let Some(f) = last {
+                        // the job's real final counts: the dialog may never have polled it while it ran
+                        snap.what = f.what;
+                        snap.files = f.files;
+                        snap.total_files = f.total_files;
+                        snap.bytes = f.bytes;
+                        snap.total_bytes = f.total_bytes;
+                        snap.pct = f.pct;
+                    }
                     snap.done = true;
                     let failed = jobs::last_failed();
                     if cancelled { snap.cancelled = true; }
