@@ -6,7 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     mem::{size_of, zeroed},
     ptr::{null, null_mut},
-    sync::{Mutex, atomic::{AtomicBool, Ordering::SeqCst}},
+    sync::{Mutex, atomic::{AtomicBool, AtomicIsize, Ordering}},
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -78,6 +78,7 @@ struct PanelState {
     sel: usize,
     hover: Option<Hit>,
     tracking: bool,
+    dragging: bool,
 }
 
 thread_local! {
@@ -97,6 +98,23 @@ pub unsafe fn invalidate() {
             InvalidateRect(s.hwnd, null(), 0);
         }
     });
+}
+
+/// True while the no-activate panel is open; the keyboard hook thread calls this to decide
+/// whether to route navigation keys to it instead of the focused window underneath.
+pub fn is_open() -> bool {
+    PANEL_HW.load(Ordering::SeqCst) != 0
+}
+
+/// Forward a navigation key to the panel (called from the hook thread). Returns true if the
+/// panel is open, so the hook eats the key instead of letting it reach the focused window.
+pub unsafe fn forward_key(vk: u16) -> bool {
+    let hw = PANEL_HW.load(Ordering::SeqCst) as HWND;
+    if hw.is_null() {
+        return false;
+    }
+    PostMessageW(hw, KEY, vk as usize, 0);
+    true
 }
 
 fn empty_hint(snip: winrust_common::shortcuts::Shortcut) -> String {
@@ -226,6 +244,12 @@ fn format(name: &str) -> u32 {
 
 /// Posted to the bar when a copy has been read: `read_done` keeps it.
 pub const READ: u32 = WM_APP + 61;
+/// A navigation key forwarded from the low-level hook. The panel is WS_EX_NOACTIVATE and never takes the focus,
+/// so it cannot receive WM_KEYDOWN itself; the hook posts this instead (same trick as the Alt+Tab switcher).
+pub const KEY: u32 = WM_APP + 62;
+/// Panel hwnd exposed to the hook thread; the panel state itself is thread-local on the UI thread.
+static PANEL_HW: AtomicIsize = AtomicIsize::new(0);
+const CLOSE_TIMER: usize = 1;
 static READING: AtomicBool = AtomicBool::new(false);
 static AGAIN: AtomicBool = AtomicBool::new(false);
 static READ_OUT: Mutex<Vec<Content>> = Mutex::new(Vec::new());
@@ -233,26 +257,26 @@ static READ_OUT: Mutex<Vec<Content>> = Mutex::new(Vec::new());
 /// WM_CLIPBOARDUPDATE. Asking for the data can wait for the app that copied it (it may render it only when asked), and a
 /// busy one held the bar meanwhile: the clipboard is read on a thread of its own, one copy after the other.
 pub unsafe fn on_update(bar: HWND) {
-    AGAIN.store(true, SeqCst);
-    if READING.swap(true, SeqCst) {
+    AGAIN.store(true, Ordering::SeqCst);
+    if READING.swap(true, Ordering::SeqCst) {
         return; // the reader looks again when it is done
     }
     let bar = bar as usize;
     let started = std::thread::Builder::new().name("clipboard".into()).spawn(move || loop {
-        while AGAIN.swap(false, SeqCst) {
+        while AGAIN.swap(false, Ordering::SeqCst) {
             if let Some(c) = unsafe { read() } {
                 READ_OUT.lock().unwrap_or_else(|e| e.into_inner()).push(c);
                 unsafe { PostMessageW(bar as HWND, READ, 0, 0) };
             }
         }
-        READING.store(false, SeqCst);
+        READING.store(false, Ordering::SeqCst);
         // a copy that came in between the last look and now
-        if !AGAIN.load(SeqCst) || READING.swap(true, SeqCst) {
+        if !AGAIN.load(Ordering::SeqCst) || READING.swap(true, Ordering::SeqCst) {
             break;
         }
     });
     if started.is_err() {
-        READING.store(false, SeqCst);
+        READING.store(false, Ordering::SeqCst);
     }
 }
 
@@ -544,8 +568,10 @@ unsafe fn cursor_origin(pw: i32, ph: i32) -> (i32, i32) {
 }
 
 unsafe fn close_panel() {
+    PANEL_HW.store(0, Ordering::SeqCst);
     if let Some(st) = PANEL.take() {
         if !st.hwnd.is_null() {
+            KillTimer(st.hwnd, CLOSE_TIMER);
             DestroyWindow(st.hwnd);
         }
     }
@@ -659,7 +685,7 @@ pub unsafe fn show(bar: HWND, _cx: i32) {
     let (pw_px, ph_px) = (crate::sc(PANEL_W), crate::sc(ph));
     let (x, y) = cursor_origin(pw_px, ph_px);
     let hw = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         cls.as_ptr(),
         null(),
         WS_POPUP | WS_CLIPCHILDREN,
@@ -677,9 +703,10 @@ pub unsafe fn show(bar: HWND, _cx: i32) {
     }
     apply_window_style(hw, pw_px, ph_px);
 
-    PANEL.set(Some(PanelState { hwnd: hw, bar, target, scroll: 0, sel: 0, hover: None, tracking: false }));
-    ShowWindow(hw, SW_SHOW);
-    crate::force_fg(hw);
+    PANEL.set(Some(PanelState { hwnd: hw, bar, target, scroll: 0, sel: 0, hover: None, tracking: false, dragging: false }));
+    PANEL_HW.store(hw as isize, Ordering::SeqCst);
+    ShowWindow(hw, SW_SHOWNOACTIVATE); // never take the foreground: Start (or any input window) stays active
+    SetTimer(hw, CLOSE_TIMER, 120, None); // a no-activate panel gets no WA_INACTIVE: watch outside clicks instead
     InvalidateRect(hw, null(), 0);
 }
 
@@ -954,10 +981,22 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             paint(hw);
             0
         }
-        WM_ACTIVATE => {
-            if (wp & 0xffff) == WA_INACTIVE as usize {
-                close_panel();
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT, // a click (or hover activation) must never focus us
+        WM_TIMER if wp == CLOSE_TIMER => {
+            // A no-activate panel never gets WA_INACTIVE, so light-dismiss by polling for a click
+            // outside our rect. Skip while dragging: the pointer legitimately leaves the rect then.
+            let dragging = PANEL.with_borrow(|p| p.as_ref().is_some_and(|s| s.dragging));
+            if !dragging && GetAsyncKeyState(VK_LBUTTON as i32) < 0 {
+                let mut pt: POINT = zeroed();
+                let mut rc: RECT = zeroed();
+                if GetCursorPos(&mut pt) != 0 && GetWindowRect(hw, &mut rc) != 0 && PtInRect(&rc, pt) == 0 {
+                    close_panel();
+                }
             }
+            0
+        }
+        KEY => {
+            on_key(hw, wp as u16);
             0
         }
         WM_MOUSEMOVE => {
@@ -995,7 +1034,17 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             // Clicking empty space in the header lets the user drag the panel smoothly.
             if current_hit(x, y).is_none() && y < crate::sc(HEAD_H) {
                 ReleaseCapture();
-                SendMessageW(hw, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
+                PANEL.with_borrow_mut(|p| {
+                    if let Some(st) = p.as_mut() {
+                        st.dragging = true;
+                    }
+                });
+                SendMessageW(hw, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0); // modal until the drag ends
+                PANEL.with_borrow_mut(|p| {
+                    if let Some(st) = p.as_mut() {
+                        st.dragging = false;
+                    }
+                });
             }
             0
         }
@@ -1078,6 +1127,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             PANEL.with_borrow_mut(|p| {
                 if p.as_ref().is_some_and(|s| s.hwnd == hw) {
                     *p = None;
+                    PANEL_HW.store(0, Ordering::SeqCst);
                 }
             });
             0
