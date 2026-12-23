@@ -67,7 +67,7 @@ mod clipcue; // the cue on files waiting on the clipboard: cut = dimmed icon, co
 mod share;
 mod thumbq; // which picture is made next: the rows on screen first
 mod viewmode;
-mod folders; // each folder's sort order and how often it is opened
+mod folders; // each folder's sort order, view and how often it is opened
 mod wm;
 use wm::{WM_DESKCHANGED, WM_DESTHUMB, WM_DIRSIZE, WM_GO, WM_JOB, WM_LABEL_FULL, WM_LOOK, WM_NAV, WM_NET, WM_RENAMED, WM_RETRY, WM_SEARCH, WM_SELECT, WM_TAB, WM_TAB_DRAG, WM_TAB_DRAG_LEAVE, WM_TAB_MOVE, WM_THUMB};
 use places::*;
@@ -103,6 +103,9 @@ fn thumbs_marker() -> PathBuf { icons_marker().with_file_name("folder-thumbs") }
 fn saved_thumb_size() -> i32 {
     fs::read_to_string(thumb_size_file()).ok().and_then(|s| s.trim().parse().ok()).filter(|v| THUMB_SIZES.contains(v)).unwrap_or(64)
 }
+/// The logical icon size of the view currently shown, for the View menu's check mark.
+static VIEW_SIZE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(64);
+fn view_size() -> i32 { VIEW_SIZE.load(Relaxed) }
 const GROUP_HEAD_PAD: i32 = 20; // top padding of the grouped icon view's pictures, so its 36 px date heading clears them
 thread_local! {
     /// Thumbnail view: the file-type icon shown until an item's picture arrives, per system icon -> its thumbnail-list index.
@@ -314,6 +317,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     unsafe {
         if !desk() && m != WM_NULL && m == pins::changed_msg() {
             if wp != h as usize { ui::nav_refresh_pins(); }
+            return 0;
+        }
+        if !desk() && m != WM_NULL && m == folders::changed_msg() {
+            if wp != h as usize && folders::changed_path_is(&cur_dir()) { reload(h); }
             return 0;
         }
         if !desk() && m == WM_ACTIVATE {
