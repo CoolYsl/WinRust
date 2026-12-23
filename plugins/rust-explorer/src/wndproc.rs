@@ -3,10 +3,8 @@ use super::*;
 
 pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        if !desk() && m != WM_NULL && m == pins::changed_msg() {
-            if wp != h as usize { ui::nav_refresh_pins(); }
-            return 0;
-        }
+        if !desk() && m != WM_NULL && m == pins::changed_msg() { if wp != h as usize { ui::nav_refresh_pins(); } return 0; }
+        if !desk() && m != WM_NULL && m == folders::changed_msg() { if wp != h as usize && folders::changed_path_is(&cur_dir()) { reload(h); } return 0; }
         if !desk() && m == WM_ACTIVATE {
             if (wp & 0xffff) != WA_INACTIVE as usize { ui::nav_refresh_pins(); } else { ui::dismiss_tip(); }
         }

@@ -23,6 +23,9 @@ pub(crate) fn compact_marker() -> PathBuf { icons_marker().with_file_name("folde
 pub(crate) fn saved_thumb_size() -> i32 {
     fs::read_to_string(thumb_size_file()).ok().and_then(|s| s.trim().parse().ok()).filter(|v| THUMB_SIZES.contains(v)).unwrap_or(64)
 }
+/// The logical icon size of the view currently shown, for the View menu's check mark.
+pub(crate) static VIEW_SIZE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(64);
+pub(crate) fn view_size() -> i32 { VIEW_SIZE.load(Relaxed) }
 pub(crate) const GROUP_HEAD_PAD: i32 = 20; // top padding of the grouped icon view's pictures, so its 36 px date heading clears them
 thread_local! {
     /// Thumbnail view: the file-type icon shown until an item's picture arrives, per system icon -> its thumbnail-list index.

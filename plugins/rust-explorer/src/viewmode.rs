@@ -30,7 +30,7 @@ pub(super) fn small_label() -> &'static str { t!("Мелкие значки", "S
 
 /// Adds the views to menu `m`, the one shown now ticked.
 pub(super) unsafe fn append(m: HMENU) {
-    let size = saved_thumb_size();
+    let size = view_size();
     let now = if ST.with_borrow(|st| st.thumbs) { FIRST + named(size) } else { DETAILS };
     let rows = [
         (0, "\u{E91B}", t!("Огромные значки", "Extra large icons", ja: "特大アイコン", pt: "Ícones extra grandes", zh: "超大图标", es: "Íconos muy grandes", de: "Extra große Symbole", fr: "Très grandes icônes", tr: "Çok büyük simgeler", tw: "超大圖示", ko: "아주 큰 아이콘", uk: "Величезні значки")),

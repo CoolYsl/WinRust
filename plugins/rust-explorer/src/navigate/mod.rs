@@ -252,7 +252,7 @@ pub(super) fn col(list: HWND, i: i32, text: &str, width: i32) {
 mod tabs;
 mod view;
 pub(super) use tabs::{parse_tab_move, tab_close, tab_close_at, tab_detach, tab_drop_index, tab_give, tab_insert, tab_move, tab_new, tab_open, tab_select};
-pub(super) use view::{replace_normal_imagelist, set_thumb_size, set_thumbs, toggle_compact, toggle_view, zoom};
+pub(super) use view::{apply_folder_view, replace_normal_imagelist, set_thumb_size, set_thumbs, toggle_compact, toggle_view, zoom};
 
 #[cfg(test)]
 pub(super) fn sample_state(dir: &str, names: &[&str]) -> RefCell<State> {

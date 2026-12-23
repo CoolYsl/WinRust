@@ -116,13 +116,22 @@ pub(crate) fn load(h: HWND, dir: PathBuf) {
     let seen = changed_at(&dir); // taken before reading, so a change in between is not missed
     let sort = (SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
     let set_sort = |(col, asc)| { SORT_COL.store(col, Relaxed); SORT_ASC.store(asc, Relaxed); };
+    let view_before = (view_size(), ST.with_borrow(|st| st.thumbs));
     if !desk() {
-        set_sort(folders::sort_of(&dir)); // each folder has its own
+        let (folder_sort, folder_view) = folders::for_dir(&dir); // each folder has its own sort and view
+        set_sort(folder_sort);
+        if !ui::searching() && !this_pc(&dir) && !in_zip() {
+            apply_folder_view(folder_view.1, folder_view.0);
+        }
         clear_search_live();
         ui::set_search(None); // a folder again: the pill shows its path, and rows group again
         ui::place_edit(ST.with_borrow(|st| st.tab));
     }
-    let Some(rows) = rows_of(&dir) else { set_sort(sort); return };
+    let Some(rows) = rows_of(&dir) else {
+        set_sort(sort);
+        apply_folder_view(view_before.0, view_before.1);
+        return
+    };
     if moved && !desk() { folders::visited(&dir); }
     load_rows(h, dir, seen, rows);
 }

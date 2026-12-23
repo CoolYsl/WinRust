@@ -78,12 +78,13 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             SetTimer(h, 7, 2000, None); // live wallpaper on / off (desk::check_live)
         } else {
             SetTimer(h, 11, 1500, None); // refresh_if_changed
-            THUMB_PX.store(ui::sc(saved_thumb_size()), Relaxed);
-            viewmode::size_set(saved_thumb_size());
+            let (thumbs, size) = folders::default_view();
+            VIEW_SIZE.store(size, Relaxed);
+            THUMB_PX.store(ui::sc(size), Relaxed);
+            viewmode::size_set(size);
             let himl = ImageList_Create(thumb(), thumb(), ILC_COLOR32, 64, 64);
             put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl as isize);
             sh::start_thumbs(h as isize);
-            let thumbs = thumbs_marker().exists();
             THUMBS.store(thumbs, Relaxed);
             compact::set(compact_marker().exists());
             ST.with_borrow_mut(|st| { st.himl = himl as isize; st.thumbs = thumbs; });
