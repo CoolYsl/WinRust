@@ -99,10 +99,11 @@ pub(super) fn parse_tab(s: &str) -> Option<(PathBuf, Option<String>)> {
     (!dir.is_empty()).then(|| (dir.into(), (!name.is_empty()).then(|| name.to_string())))
 }
 
-/// Hands this start's folder to the open window as a new tab; false = there is none, or it does not answer.
-pub(super) fn give_to_open_window() -> bool {
+/// Hands `dir` to the open window as a new tab, with `name` selected there if given;
+/// false = there is no open window, or it does not answer.
+pub(super) fn give_selection_to_open_window(dir: &std::path::Path, name: Option<&str>) -> bool {
     use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
-    let (dir, name) = window_target();
+    let dir = dir.to_path_buf();
     let dir = if this_pc(&dir) || sh::is_portable(&dir) { dir } else { std::path::absolute(&dir).unwrap_or(dir) };
     let text = w(&format!("{}\0{}", dir.display(), name.unwrap_or_default()));
     unsafe {
@@ -140,5 +141,80 @@ pub(super) fn select_row(name: &str) {
         it.state = LVIS_SELECTED | LVIS_FOCUSED;
         put(list, LVM_SETITEMSTATE, i, &it as *const _ as isize);
         put(list, LVM_ENSUREVISIBLE, i, 0);
+        center_row(list, i as i32);
     }
+}
+
+/// Brings the selected row near the middle of the view: on a virtual list `LVM_ENSUREVISIBLE` alone can leave
+/// the row off-screen when the window has just been sized, which makes "show in folder" hard to spot.
+fn center_row(list: HWND, i: i32) {
+    unsafe {
+        #[repr(C)] struct ItemRect { item: i32, rc: RECT }
+        let mut ir = ItemRect { item: 0, rc: std::mem::zeroed() };
+        let row_h = if put(list, LVM_GETITEMRECT, 0, &mut ir as *mut _ as isize) != 0 {
+            (ir.rc.bottom - ir.rc.top).max(1)
+        } else {
+            (((put(list, LVM_GETITEMSPACING, 0, 0) >> 16) & 0xFFFF) as i32).max(1)
+        };
+        let mut vr: RECT = std::mem::zeroed();
+        let view_h = if put(list, LVM_GETVIEWRECT, 0, &mut vr as *mut _ as isize) != 0 {
+            vr.bottom - vr.top
+        } else {
+            let mut cr: RECT = std::mem::zeroed();
+            GetClientRect(list, &mut cr);
+            cr.bottom - cr.top
+        };
+        let per_page = (view_h / row_h).max(1);
+        let count = put(list, LVM_GETITEMCOUNT, 0, 0) as i32;
+        let want = (i - per_page / 2).clamp(0, (count - per_page).max(0));
+        let top = put(list, LVM_GETTOPINDEX, 0, 0) as i32;
+        if top != want { put(list, LVM_SCROLL, 0, ((top - want) * row_h) as isize); }
+    }
+}
+
+static TRANSIENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Hands this start's folder to the open window. When the shell started us as the folder's handler for
+/// `SHOpenFolderAndSelectItems`, it waits ~20 s for a window of this process to call `SelectItem`: stay as a
+/// stand-in until the file selection arrives, instead of exiting immediately and losing it.
+pub(super) fn hand_over_start() -> bool {
+    let (dir, name) = window_target();
+    if !give_selection_to_open_window(&dir, name.as_deref()) { return false; }
+    if name.is_none() && !this_pc(&dir) && !sh::is_portable(&dir) { wait_select(&dir); }
+    true
+}
+
+fn wait_select(dir: &Path) {
+    use std::sync::atomic::Ordering;
+    TRANSIENT.store(true, Ordering::Relaxed);
+    sh::init();
+    // hidden so the shell can find our stand-in without disturbing the real window in front
+    let (cls, title) = (w("STATIC"), w(""));
+    let h = unsafe { CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls.as_ptr(), title.as_ptr(), WS_POPUP, 0, 0, 0, 0, 0 as _, 0 as _, 0 as _, ptr::null()) };
+    if h.is_null() { return; }
+    for desktop_pidl in [false, true] { let _ = shellwin::add(h as isize, dir, true, desktop_pidl); }
+    unsafe { SetTimer(h, 1, 22_000, None); }
+    let mut msg: MSG = unsafe { std::mem::zeroed() };
+    while winrust_common::msg::next(&mut msg) {
+        if msg.message == WM_TIMER && msg.wParam == 1 { break; }
+        unsafe { DispatchMessageW(&msg); }
+    }
+    shellwin::revoke();
+}
+
+/// A stand-in's `SelectItem`: deliver the file to the open window, or start a window on it.
+pub(super) fn on_resident_select(path: &Path, dir: &str) -> windows::core::Result<()> {
+    use std::{os::windows::process::CommandExt, sync::atomic::Ordering};
+    if TRANSIENT.load(Ordering::Relaxed) {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(dir));
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        give_selection_to_open_window(&parent, Some(&name));
+        unsafe { PostQuitMessage(0); }
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|_| windows::Win32::Foundation::E_FAIL)?;
+    std::process::Command::new(exe).raw_arg(format!("/select,\"{}\"", path.display())).spawn().map_err(|_| windows::Win32::Foundation::E_FAIL)?;
+    Ok(())
 }
