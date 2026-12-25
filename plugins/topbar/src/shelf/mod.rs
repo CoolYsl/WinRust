@@ -105,7 +105,9 @@ pub(crate) unsafe fn under(pt: POINT) -> bool {
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_PAINT {
         // its glass came (liquid/capture.rs and gpu.rs ask for a paint then): drawn over it
-        ValidateRect(h, null());
+        let mut ps: PAINTSTRUCT = zeroed();
+        BeginPaint(h, &mut ps);
+        EndPaint(h, &ps);
         ST.with_borrow_mut(|s| s.glass = true);
         update();
         return 0;
@@ -142,11 +144,15 @@ pub(crate) unsafe fn update() {
     if v <= 0.0 {
         if !hwnd.is_null() {
             KillTimer(hwnd, 1);
-            if ST.with_borrow_mut(|s| std::mem::replace(&mut s.shown, false)) {
-                ShowWindow(hwnd, SW_HIDE);
-                liquid::forget(hwnd); // its glass is made anew, for what is behind it then
-                ST.with_borrow_mut(|s| (s.sig, s.drawn) = (0, (0, 0)));
-            }
+            liquid::aside(null_mut());
+            // not merely hidden: a hidden window still gets WM_PAINT painted, and the flood starves the bar's timers
+            ST.with_borrow_mut(|s| {
+                s.hwnd = null_mut();
+                s.glass = false;
+                (s.shown, s.sig, s.drawn, s.fade) = (false, 0, (0, 0), None);
+            });
+            liquid::forget(hwnd); // its glass is made anew, for what is behind it then
+            DestroyWindow(hwnd);
         }
         return;
     }
