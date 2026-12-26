@@ -15,6 +15,7 @@ const OPER_UP: i32 = 1;
 pub struct Adapter {
     pub name: String,
     pub desc: String,
+    pub guid: Option<u128>, // the interface GUID (AdapterName "{...}", for the DNS settings API)
     pub wifi: bool,
     pub up: bool,
     pub speed: u64, // bits per second
@@ -157,9 +158,14 @@ fn internet() -> Vec<(windows::core::GUID, bool)> {
 }
 
 /// "{GUID}" as GetAdaptersAddresses names an adapter.
-fn guid_of(name: &str) -> Option<windows::core::GUID> {
+fn guid_num(name: &str) -> Option<u128> {
     let h = name.trim_matches(|c| c == '{' || c == '}').replace('-', "");
-    u128::from_str_radix(&h, 16).ok().filter(|_| h.len() == 32).map(windows::core::GUID::from_u128)
+    u128::from_str_radix(&h, 16).ok().filter(|_| h.len() == 32)
+}
+
+#[cfg(test)]
+fn guid_of(name: &str) -> Option<windows::core::GUID> {
+    guid_num(name).map(windows::core::GUID::from_u128)
 }
 
 /// The Wi-Fi and Ethernet cards (virtual ones left out), connected ones first.
@@ -192,11 +198,13 @@ pub fn adapters() -> Vec<Adapter> {
                     }
                 }
                 let name = unsafe { std::ffi::CStr::from_ptr(a.AdapterName as _) }.to_string_lossy().into_owned();
-                let id = guid_of(&name);
+                let num = guid_num(&name);
+                let id = num.map(windows::core::GUID::from_u128);
                 let mac = a.PhysicalAddress[..(a.PhysicalAddressLength as usize).min(8)].iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":");
                 Adapter {
                     name: pwstr(a.FriendlyName),
                     desc: pwstr(a.Description),
+                    guid: num,
                     wifi: a.IfType == IF_WIFI,
                     up: a.OperStatus == OPER_UP,
                     speed: a.TransmitLinkSpeed,
@@ -227,7 +235,7 @@ mod tests {
     use super::*;
 
     fn eth(up: bool, ip: [u8; 4], internet: Option<bool>) -> Adapter {
-        Adapter { name: "Ethernet".into(), desc: String::new(), wifi: false, up, speed: 1_000_000_000, ipv4: vec![(Ipv4Addr::from(ip), 24)], ipv6: vec![], gateway: vec![], dns: vec![], mac: String::new(), traffic: (0, 0), dhcp: true, internet }
+        Adapter { name: "Ethernet".into(), desc: String::new(), guid: None, wifi: false, up, speed: 1_000_000_000, ipv4: vec![(Ipv4Addr::from(ip), 24)], ipv6: vec![], gateway: vec![], dns: vec![], mac: String::new(), traffic: (0, 0), dhcp: true, internet }
     }
 
     #[test]

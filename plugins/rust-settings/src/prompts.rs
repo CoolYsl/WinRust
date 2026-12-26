@@ -19,6 +19,11 @@ pub(super) unsafe fn close_prompt(hwnd: HWND) {
 
 /// Shows the prompt with an empty text field (hidden characters for a password).
 pub(super) unsafe fn open_prompt(hwnd: HWND, pr: Prompt) {
+    unsafe { open_prompt_text(hwnd, pr, "") }
+}
+
+/// Shows the prompt with `initial` already in its text field.
+pub(super) unsafe fn open_prompt_text(hwnd: HWND, pr: Prompt, initial: &str) {
     unsafe {
         close_prompt(hwnd);
         let key = matches!(pr, Prompt::Key(..) | Prompt::EapPass(..) | Prompt::HotPass);
@@ -28,6 +33,7 @@ pub(super) unsafe fn open_prompt(hwnd: HWND, pr: Prompt) {
             Prompt::EapUser(_) => 64,
             Prompt::HotName => 32,
             Prompt::HotPass => 63,
+            Prompt::Dns { .. } => 64,
             _ => 128,
         };
         let mut rc: RECT = std::mem::zeroed();
@@ -42,6 +48,11 @@ pub(super) unsafe fn open_prompt(hwnd: HWND, pr: Prompt) {
         SendMessageW(ed, WM_SETFONT, font as usize, 0);
         SendMessageW(ed, EM_LIMITTEXT, limit, 0);
         SendMessageW(ed, EM_SETMARGINS, 3, (6 * dpi / 96 * 0x10001) as isize); // left and right
+        if !initial.is_empty() && !key {
+            SetWindowTextW(ed, wide(initial).as_ptr());
+            let n = initial.encode_utf16().count();
+            SendMessageW(ed, EM_SETSEL, n, n as isize);
+        }
         EDIT_PROC.store(SetWindowLongPtrW(ed, GWLP_WNDPROC, edit_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed);
         SetFocus(ed);
         APP.with_borrow_mut(|a| (a.prompt, a.edit, a.msg) = (Some(pr), ed as isize, None));
@@ -160,6 +171,15 @@ pub(super) unsafe fn submit_prompt(hwnd: HWND) {
                 }
             }
             Some(Prompt::NightSchedule) => match ext::submit_schedule(&s) { Ok(()) => { close_prompt(hwnd); refresh_page(hwnd); } Err(m) => APP.with_borrow_mut(|a| (a.prompt, a.msg) = (Some(Prompt::NightSchedule), Some(m))) },
+            Some(Prompt::Dns { guid, name, v6, alt }) => {
+                if dns::valid_entry(&s, v6, alt) {
+                    close_prompt(hwnd);
+                    dns::save(guid, &name, v6, alt, &s);
+                } else {
+                    APP.with_borrow_mut(|a| (a.prompt, a.msg) = (Some(Prompt::Dns { guid, name, v6, alt }), Some(dns::entry_error(v6))));
+                    SendMessageW(ed as HWND, EM_SETSEL, 0, -1);
+                }
+            }
             None => {}
         }
         s.as_bytes_mut().fill(0);

@@ -2,7 +2,7 @@
 // rust-settings [page]   A small Settings window that does not need Explorer or the Store Settings app.
 // Pages: Display (resolution, refresh rate, scale, orientation, HDR, night light, arrangement of several displays by dragging), Sound (output/input
 // device, volume, mute, volume per app), Power & storage (battery, power plan and mode, drives with the disk model and SSD/HDD, disk cleanup), Network (adapters, Wi-Fi on every adapter:
-// radio, connect with a password or 802.1X user name/password, hidden networks, disconnect/forget on right click; mobile hotspot; VPN; proxy), Bluetooth (radio,
+// radio, connect with a password or 802.1X user name/password, hidden networks, disconnect/forget on right click; mobile hotspot; DNS servers; VPN; proxy), Bluetooth (radio,
 // airplane mode, paired and nearby devices), Apps (installed programs, uninstall), Default apps (WinRust Notepad, WinRust
 // Player, Photo Viewer and the wintools redirects: which file types and programs already open with them, links to Windows'
 // Default apps page), Windows Update (check, install), Personalization, Right-click menu, Security, Shortcuts, About.
@@ -31,6 +31,7 @@ mod chrome;
 mod default_apps;
 mod disk;
 mod display;
+mod dns;
 mod events;
 use events::*;
 mod ext;
@@ -102,6 +103,9 @@ fn main() {
     let args: Vec<String> = winrust_common::launch::args().collect();
     if args.get(1).map(String::as_str) == Some("--sec") {
         std::process::exit(security::run_cli(&args[2..])); // elevated helper for system security writes
+    }
+    if args.get(1).map(String::as_str) == Some("--dns") {
+        std::process::exit(dns::run_cli(&args[2..])); // elevated helper for static DNS servers
     }
     if args.get(1).map(String::as_str) == Some("--restart-component") {
         let target = args.get(2).map(String::as_str).unwrap_or("all");

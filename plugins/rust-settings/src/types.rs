@@ -140,6 +140,9 @@ pub(crate) enum Op {
     EdgePua,
     Cfa,
     MemoryIntegrity,
+    // DNS servers on the Network page (dns.rs)
+    DnsAdapter, DnsMode4, DnsMode6,
+    DnsAddr { v6: bool, alt: bool },
 }
 
 /// The languages the drop-down offers, in the order it shows them.
@@ -203,12 +206,12 @@ pub(crate) enum Cmd {
     AddExclusion,
     /// Removes a Defender path exclusion after a second click.
     RemoveExclusion(String),
+    DnsFlush, // drops the resolver cache
 }
 pub(crate) struct Page {
     pub(crate) title: String,
     pub(crate) rows: Vec<Row>,
 }
-
 /// A display being dragged in the arrangement picture (desktop pixels).
 pub(crate) struct ArrDrag {
     pub(crate) idx: usize,
@@ -216,7 +219,6 @@ pub(crate) struct ArrDrag {
     pub(crate) cur: (i32, i32),  // where the corner is now
     pub(crate) moved: bool,
 }
-
 /// A drop-down list under a row: the values to choose from, the current one, and its animation.
 pub(crate) struct Pick {
     pub(crate) op: Op,
@@ -228,7 +230,6 @@ pub(crate) struct Pick {
     pub(crate) top: usize, // first visible item when the list is longer than PICK_MAX
     pub(crate) t0: std::time::Instant,
 }
-
 pub(crate) enum Prompt {
     Ssid,
     /// The proxy address (false) or the proxy script address (true).
@@ -243,6 +244,7 @@ pub(crate) enum Prompt {
     HotPass,
     /// The Night Light schedule: "HH:MM-HH:MM", empty turns it off.
     NightSchedule,
+    Dns { guid: u128, name: String, v6: bool, alt: bool }, // a manual DNS server address of the adapter `guid` (alternate when `alt`)
 }
 /// The colours of the shared WinRust style, derived once per paint.
 #[derive(Clone, Copy)]
@@ -259,7 +261,6 @@ pub(crate) struct Theme {
     pub(crate) glass: bool, // translucent cards over the aurora, see glass.rs
     pub(crate) light: bool,
 }
-
 /// Desktop pixels <-> device pixels of the arrangement picture.
 pub(crate) struct Map {
     pub(crate) s: f32,
@@ -277,7 +278,6 @@ impl Map {
         (((x as f32 - self.ox) / self.s + self.cx) as i32, ((y as f32 - self.oy) / self.s + self.cy) as i32)
     }
 }
-
 pub(crate) enum Act {
     Menu(String, bool),
     Home,

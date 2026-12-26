@@ -212,6 +212,13 @@ pub(crate) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         ping();
                     }
                     Cmd::PickUpdate(id) => wu::pick(&id),
+                    Cmd::DnsFlush => {
+                        say(if dns::flush() {
+                            t!("Кэш DNS очищен", "DNS cache flushed", ar: "مُسحت ذاكرة DNS المؤقتة", ja: "DNS キャッシュをクリアしました", pt: "Cache DNS limpo", zh: "DNS 缓存已刷新", es: "Caché de DNS vaciada", de: "DNS-Cache geleert", fr: "Cache DNS vidé", tr: "DNS önbelleği temizlendi", tw: "已清除 DNS 快取", uk: "Кеш DNS очищено").into()
+                        } else {
+                            t!("Не удалось очистить кэш DNS", "Could not flush the DNS cache", ar: "تعذّر مسح ذاكرة DNS المؤقتة", ja: "DNS キャッシュをクリアできませんでした", pt: "Não foi possível limpar o cache DNS", zh: "无法刷新 DNS 缓存", es: "No se pudo vaciar la caché de DNS", de: "DNS-Cache konnte nicht geleert werden", fr: "Impossible de vider le cache DNS", tr: "DNS önbelleği temizlenemedi", tw: "無法清除 DNS 快取", uk: "Не вдалося очистити кеш DNS").into()
+                        });
+                    }
                     Cmd::Uninstall(..) | Cmd::BtDevice(_) | Cmd::Restore(_) | Cmd::RemoveExclusion(_) | Cmd::RemoveVideo(_) => {}
                 }
             }

@@ -43,10 +43,10 @@ pub(crate) fn network_rows() -> Vec<Row> {
     if !adapters.is_empty() {
         rows.push(Row::Header(t!("Подключения", "Connections", ar: "الاتصالات", ja: "接続", pt: "Conexões", zh: "连接", es: "Conexiones", de: "Verbindungen", fr: "Connexions", tr: "Bağlantılar", tw: "連線", uk: "Підключення").into()));
     }
-    for a in adapters {
+    for a in &adapters {
         let open = EXPANDED.with_borrow(|e| e.as_deref() == Some(a.name.as_str()));
         let details = if open { a.details() } else { vec![] };
-        rows.push(Row::Adapter(a, open));
+        rows.push(Row::Adapter(a.clone(), open));
         rows.extend(details.into_iter().map(|(l, v)| Row::Info(l, v)));
     }
     let radio = data.radio;
@@ -77,6 +77,7 @@ pub(crate) fn network_rows() -> Vec<Row> {
     if !hs.note.is_empty() {
         rows.push(Row::Info(t!("Последняя ошибка", "Last error", ar: "آخر خطأ", ja: "最後のエラー", pt: "Último erro", zh: "上次错误", es: "Último error", de: "Letzter Fehler", fr: "Dernière erreur", tr: "Son hata", tw: "上次錯誤", uk: "Остання помилка").into(), hs.note));
     }
+    rows.extend(dns::rows(&adapters));
     rows.push(Row::Header("VPN".into()));
     let vpns = data.vpns;
     if vpns.is_empty() {

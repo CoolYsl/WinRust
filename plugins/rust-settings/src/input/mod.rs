@@ -151,6 +151,7 @@ pub(super) unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         Op::Proxy => unsafe { open_prompt(_hwnd, Prompt::Proxy(false)) },
         Op::Pac => unsafe { open_prompt(_hwnd, Prompt::Proxy(true)) },
         Op::NightSchedule => unsafe { open_prompt(_hwnd, Prompt::NightSchedule) },
+        Op::DnsAddr { v6, alt } => unsafe { dns::edit_prompt(_hwnd, v6, alt) },
         Op::WinRustAutoUpdate => {
             if let Some(on) = winrust_autoupdate_on() {
                 set_winrust_autoupdate(!on);
