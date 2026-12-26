@@ -197,6 +197,7 @@ pub(crate) enum Cmd {
     AddExclusion,
     /// Removes a Defender path exclusion after a second click.
     RemoveExclusion(String),
+    Reveal(String),
 }
 pub(crate) struct Page {
     pub(crate) title: String,
@@ -275,7 +276,10 @@ impl Map {
 }
 
 pub(crate) enum Act {
+    /// Toggles the switch of a right-click menu handler (blocks or unblocks its CLSID).
     Menu(String, bool),
+    /// Opens or closes the details of a right-click menu handler.
+    MenuToggle(String),
     Home,
     Nav(sidebar::Nav),
     Part(usize, overview::Part, RECT),

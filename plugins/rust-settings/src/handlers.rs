@@ -187,6 +187,10 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
                 menu::set(&clsid, on);
                 refresh_page(hwnd);
             }
+            Some(Act::MenuToggle(clsid)) => {
+                menu::toggle_open(&clsid);
+                refresh_page(hwnd);
+            }
             Some(Act::Wifi(n)) => wifi_click(hwnd, n),
             Some(Act::Adapter(name)) => {
                 EXPANDED.with_borrow_mut(|e| *e = if e.as_deref() == Some(name.as_str()) { None } else { Some(name) });

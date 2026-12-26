@@ -50,6 +50,25 @@ pub(super) unsafe fn text(dc: HDC, font: isize, s: &str, r: RECT, color: u32, fl
     }
 }
 
+/// The label, subtitle and expand arrow of a right-click menu handler; its switch is drawn by the caller.
+pub(super) fn menu_row(ink: &mut Ink, e: &menu::Entry, r: RECT, inner: RECT, t: &Theme, p: &dyn Fn(i32) -> i32) {
+    let open = menu::is_open(&e.clsid);
+    let lr = RECT { right: inner.right - p(78), ..inner };
+    row_label(ink, &e.name, Some(&e.subtitle), r, lr, t.fg, t.dim, p);
+    let arrow = RECT { left: inner.right - p(74), right: inner.right - p(50), ..inner };
+    ink.icon(13.0, if open { "\u{E70D}" } else { "\u{E76C}" }, arrow, if open { t.accent } else { t.dim }, DT_CENTER);
+}
+
+/// The folder button at the right end of an install-folder row: shows the module in Explorer.
+pub(super) unsafe fn folder_button(ink: &mut Ink, mem: HDC, r: RECT, right: i32, t: &Theme, dpi: i32) {
+    let p = |v: i32| (v as f64 * (dpi as f64 / 96.0)) as i32;
+    let (btn, bh) = (p(34), p(26));
+    let top = (r.top + r.bottom - bh) / 2;
+    let br = RECT { left: right - btn, top, right, bottom: top + bh };
+    unsafe { glass::with_canvas(mem, |g| glass::field(g, br, t, if t.square { 0 } else { p(8) }, 0.0)); }
+    ink.icon(13.0, "\u{E8B7}", br, t.fg, DT_CENTER);
+}
+
 /// Draws a row label, optionally stacked with a muted subtitle inside `ROW_H`.
 pub(super) fn row_label(ink: &mut Ink, label: &str, hint: Option<&str>, r: RECT, lr: RECT, fg: u32, dim: u32, p: &dyn Fn(i32) -> i32) {
     if let Some(h) = hint.filter(|s| !s.is_empty()) {
