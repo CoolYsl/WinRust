@@ -42,9 +42,15 @@ pub(crate) unsafe fn paint_nav(hwnd: HWND) {
         for (i, it) in n.iter().enumerate() {
             if it.path.as_os_str().is_empty() {
                 let drop = pin_hot && i == 0; // the Quick access heading is the drop target for pinning
-                if drop { fill(dc, rc(sc(8), y, right, y + sc(spacing.nav_head)), pal().hover, sc(8)); }
+                let hud = hot == i as i32;
+                if drop || hud { fill(dc, rc(sc(8), y, right, y + sc(spacing.nav_head)), pal().hover, sc(8)); }
+                let ink = if drop { pal().accent } else if hud { pal().text } else { pal().dim };
                 SelectObject(dc, f_head);
-                text(dc, &it.title.to_uppercase(), rc(sc(18), y + sc(6), right, y + sc(spacing.nav_head)), if drop { pal().accent } else { pal().dim }, DT_LEFT);
+                text(dc, &it.title.to_uppercase(), rc(sc(18), y + sc(6), right - sc(22), y + sc(spacing.nav_head)), ink, DT_LEFT);
+                // a chevron at the right: a click on the heading folds or unfolds its section
+                SelectObject(dc, f_glyph);
+                let chevron = if it.sec.is_some_and(section_folded) { "\u{E76C}" } else { "\u{E70D}" };
+                text(dc, chevron, rc(right - sc(22), y + sc(6), right - sc(2), y + sc(spacing.nav_head)), ink, DT_CENTER);
                 y += sc(spacing.nav_head);
                 continue;
             }
@@ -170,7 +176,7 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
             if nav_bar::drag(h, y) { return 0; }
             let grip = NAVDRAG.get().is_none() && nav_on_grip(h, x);
             let bar = nav_bar::point(h, NAVDRAG.get().is_none() && nav_bar::hit(h, x));
-            let k = if grip || bar { -1 } else { nav_hit(y).map_or(-1, |i| i as i32) };
+            let k = if grip || bar { -1 } else { nav_row_at(y).map_or(-1, |i| i as i32) };
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
             if NAVHOT.replace(k) != k || NAV_GRIP_HOT.replace(grip) != grip { InvalidateRect(h, ptr::null(), 0); }
@@ -241,15 +247,21 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
                 InvalidateRect(h, ptr::null(), 0);
             } else if nav_bar::hit(h, x) {
                 nav_bar::press(h, y);
-            } else if let Some(i) = nav_hit(y) {
-                PRESS.set((5000 + i as i32, now()));
-                InvalidateRect(h, ptr::null(), 0);
-                if is_pin(i) && PIN_COUNT.get() > 1 {
-                    // a pin can be dragged to another place: it opens on the release unless it moved
-                    NAVDRAG.set(Some((i, y, false)));
-                    SetCapture(h);
+            } else if let Some(i) = nav_row_at(y) {
+                if let Some(sec) = NAV.with_borrow(|n| n.get(i).and_then(|it| it.sec)) {
+                    set_section_folded(sec, !section_folded(sec));
+                    NAVHOT.set(-1);
+                    nav_refresh();
                 } else {
-                    PostMessageW(GetParent(h), WM_UI, 20, i as isize);
+                    PRESS.set((5000 + i as i32, now()));
+                    InvalidateRect(h, ptr::null(), 0);
+                    if is_pin(i) && PIN_COUNT.get() > 1 {
+                        // a pin can be dragged to another place: it opens on the release unless it moved
+                        NAVDRAG.set(Some((i, y, false)));
+                        SetCapture(h);
+                    } else {
+                        PostMessageW(GetParent(h), WM_UI, 20, i as isize);
+                    }
                 }
             }
         }
