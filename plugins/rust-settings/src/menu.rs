@@ -6,12 +6,14 @@
 mod detail;
 mod installed;
 mod known;
+mod ui;
 
 use crate::sys;
-use std::{cell::RefCell, collections::{BTreeSet, HashMap}};
+use std::{cell::RefCell, collections::HashMap};
 use windows_sys::Win32::{Foundation::ERROR_SUCCESS, System::Registry::*};
 
 pub use detail::Detail;
+pub(crate) use ui::{click, click_detail};
 
 const BLOCKED: &str = r"Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked";
 const ROOTS: [&str; 6] = ["*", "AllFilesystemObjects", "Directory", r"Directory\Background", "Folder", "Drive"];
@@ -93,10 +95,10 @@ fn blocked(root: HKEY, clsid: &str) -> bool {
 }
 
 /// One right-click menu extension: the title and subtitle of its row, its switch state, and the lines shown when the row
-/// is expanded (company, program, function, install folder with its folder button, CLSID...).
+/// is expanded (program, company, function, file with its folder button, version, description, registry key).
 pub struct Entry {
     pub name: String,
-    /// Shown under the name: the program (matched against installed programs), the module path and the CLSID.
+    /// Shown under the name: the program it belongs to and what it does, when known.
     pub subtitle: String,
     pub clsid: String,
     pub on: bool,
@@ -105,35 +107,31 @@ pub struct Entry {
 
 /// Every handler once, by name. The ones blocked for all users (HKLM) are left out: they can't be turned on from here.
 pub fn entries() -> Vec<Entry> {
-    let mut seen: HashMap<String, (String, BTreeSet<&'static str>)> = HashMap::new();
+    let mut seen: HashMap<String, String> = HashMap::new();
     let mut order: Vec<String> = vec![];
     for r in ROOTS {
         let base = format!(r"{r}\shellex\ContextMenuHandlers");
         for key in sys::subkeys(HKEY_CLASSES_ROOT, &base) {
             let value = sys::string(HKEY_CLASSES_ROOT, &format!(r"{base}\{key}"), "");
             let Some(clsid) = clsid_of(&key, value.as_deref()) else { continue };
-            if let Some((_, roots)) = seen.get_mut(&clsid) {
-                roots.insert(r);
-                continue;
-            }
+            if seen.contains_key(&clsid) { continue; }
             if blocked(HKEY_LOCAL_MACHINE, &clsid) { continue; }
-            seen.insert(clsid.clone(), (key, BTreeSet::from([r])));
+            seen.insert(clsid.clone(), key);
             order.push(clsid);
         }
     }
     let mut out: Vec<Entry> = order.into_iter().map(|clsid| {
-        let (key, roots) = &seen[&clsid];
+        let key = &seen[&clsid];
         let facts = FACTS.with_borrow_mut(|cache| {
             if let Some(f) = cache.get(&clsid) { return f.clone(); }
             let f = detail::facts(key, &clsid);
             cache.insert(clsid.clone(), f.clone());
             f
         });
-        let roots: Vec<&'static str> = roots.iter().copied().collect();
         Entry {
             name: facts.name.clone(),
             subtitle: detail::subtitle(&facts),
-            details: detail::details(&facts, &roots),
+            details: detail::details(&facts),
             clsid: clsid.clone(),
             on: !blocked(HKEY_CURRENT_USER, &clsid),
         }

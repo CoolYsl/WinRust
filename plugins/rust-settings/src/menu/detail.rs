@@ -7,11 +7,11 @@ use crate::sys;
 use std::{path::Path, ptr::null_mut};
 use windows_sys::Win32::System::Registry::*;
 
-/// One line of an expanded handler. `Folder` is the install folder: its row gets the button that shows `target` in Explorer.
+/// One line of an expanded handler. `File` is the module's file: its row gets the button that shows it in Explorer.
 #[derive(Clone)]
 pub enum Detail {
     Info(String, String),
-    Folder { label: String, dir: String, target: String },
+    File { label: String, path: String },
 }
 
 /// What the page keeps about one CLSID between rebuilds of the rows.
@@ -23,11 +23,7 @@ pub(super) struct Facts {
     /// DisplayName of the installed program whose folder contains the module; empty when none matches.
     pub program: String,
     pub company: String,
-    /// Chinese function description from `known.rs`; empty when the CLSID is not listed there.
-    pub feature: String,
     pub path: String,
-    pub dir: String,
-    pub kind: &'static str,
     /// The raw command (LocalServer32) or package name (PackageId) when there is no module path.
     pub raw: String,
     pub package: String,
@@ -36,17 +32,8 @@ pub(super) struct Facts {
     pub version: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Inproc,
-    LocalServer,
-    Package,
-    None,
-}
-
 #[derive(Clone)]
 struct Module {
-    kind: Kind,
     /// The DLL or EXE the handler lives in; empty when it is only a package or a bare command.
     path: String,
     package: String,
@@ -115,7 +102,7 @@ fn module_of(clsid: &str) -> Module {
     let inproc = read(HKEY_CLASSES_ROOT, &format!(r"{class}\InprocServer32"), "").map(|s| s.trim_matches('"').trim().to_string()).filter(|s| !s.is_empty());
     if let Some(raw) = inproc {
         let path = expand_env(&raw);
-        return Module { kind: Kind::Inproc, path, package: String::new(), raw };
+        return Module { path, package: String::new(), raw };
     }
     // packaged / sparse COM servers: PackageId can be a value of the CLSID key, its PackageId subkey or InprocServer32
     let pkg = read(HKEY_CLASSES_ROOT, &class, "PackageId")
@@ -123,13 +110,13 @@ fn module_of(clsid: &str) -> Module {
         .or_else(|| read(HKEY_CLASSES_ROOT, &format!(r"{class}\InprocServer32"), "PackageId"));
     let local = read(HKEY_CLASSES_ROOT, &format!(r"{class}\LocalServer32"), "");
     if let Some(package) = pkg {
-        return Module { kind: Kind::Package, path: String::new(), package, raw: local.unwrap_or_default() };
+        return Module { path: String::new(), package, raw: local.unwrap_or_default() };
     }
     if let Some(raw) = local {
         let path = exe_of_command(&raw).unwrap_or_default();
-        return Module { kind: Kind::LocalServer, path, package: String::new(), raw };
+        return Module { path, package: String::new(), raw };
     }
-    Module { kind: Kind::None, path: String::new(), package: String::new(), raw: String::new() }
+    Module { path: String::new(), package: String::new(), raw: String::new() }
 }
 
 /// File version information of a module (company, product, description, version).
@@ -174,23 +161,13 @@ pub(super) fn facts(key: &str, clsid: &str) -> Facts {
     let ver = if file_exists { version_info(&m.path) } else { VersionInfo::default() };
     let program = if file_exists && !is_system_path(&m.path) { program_of(&m.path).unwrap_or_default() } else { String::new() };
     let name = super::display_name(key, clsid, &m.path, ver.label(), &program);
-    let dir = if m.path.is_empty() { String::new() } else { Path::new(&m.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() };
-    let kind = match m.kind {
-        Kind::Inproc => "InprocServer32",
-        Kind::LocalServer => "LocalServer32",
-        Kind::Package => "PackageId",
-        Kind::None => "",
-    };
     Facts {
         name,
         clsid: clsid.to_string(),
         key: key.to_string(),
         program,
         company: ver.company.clone(),
-        feature: known::describe(clsid).unwrap_or("").to_string(),
         path: m.path,
-        dir,
-        kind,
         raw: m.raw,
         package: m.package,
         file_exists,
@@ -199,34 +176,28 @@ pub(super) fn facts(key: &str, clsid: &str) -> Facts {
     }
 }
 
-/// The line under the row title: belonging program, module path and CLSID, joined with " · ".
+/// The line under the row title: the program it belongs to and what it does, when both are known.
 pub(super) fn subtitle(f: &Facts) -> String {
-    let module = if !f.path.is_empty() { f.path.as_str() } else if !f.package.is_empty() { f.package.as_str() } else { f.raw.as_str() };
     let mut parts: Vec<&str> = vec![];
     if !f.program.is_empty() { parts.push(&f.program); }
-    if !module.is_empty() { parts.push(module); }
-    parts.push(&f.clsid);
+    if let Some(feature) = known::describe(&f.clsid) { parts.push(feature); }
     parts.join(" · ")
 }
 
-/// The lines shown when the row is expanded.
-pub(super) fn details(f: &Facts, roots: &[&str]) -> Vec<Detail> {
+/// The lines shown when the row is expanded: program, company, function (when known), file or package, version,
+/// description and registry key.
+pub(super) fn details(f: &Facts) -> Vec<Detail> {
     let dash = || "—".to_string();
     let mut out = vec![
         Detail::Info(t!("Программа", "Program", ar: "البرنامج", ja: "プログラム", pt: "Programa", zh: "所属程序", es: "Programa", de: "Programm", fr: "Programme", tr: "Program", tw: "所屬程式", uk: "Програма").into(), if f.program.is_empty() { dash() } else { f.program.clone() }),
         Detail::Info(t!("Компания", "Company", ar: "الشركة", ja: "会社", pt: "Empresa", zh: "所属公司", es: "Empresa", de: "Unternehmen", fr: "Société", tr: "Şirket", tw: "所屬公司", uk: "Компанія").into(), if f.company.is_empty() { dash() } else { f.company.clone() }),
-        Detail::Info(t!("Назначение", "Function", ar: "الوظيفة", ja: "機能", pt: "Função", zh: "功能", es: "Función", de: "Funktion", fr: "Fonction", tr: "İşlev", tw: "功能", uk: "Призначення").into(), if f.feature.is_empty() {
-            t!("нет описания (добавьте в menu/known.rs)", "no description yet (add it to menu/known.rs)", ar: "لا يوجد وصف (أضفه في menu/known.rs)", ja: "説明未登録（menu/known.rs に追加できます）", pt: "sem descrição (adicione em menu/known.rs)", zh: "未收录说明（可在 menu/known.rs 添加）", es: "sin descripción (añádela en menu/known.rs)", de: "keine Beschreibung (in menu/known.rs ergänzen)", fr: "pas encore de description (à ajouter dans menu/known.rs)", tr: "açıklama yok (menu/known.rs dosyasına ekleyin)", tw: "尚未收錄說明（可在 menu/known.rs 新增）", uk: "немає опису (додайте в menu/known.rs)").into()
-        } else { f.feature.clone() }),
     ];
-    let dir_label = t!("Папка установки", "Install folder", ar: "مجلد التثبيت", ja: "インストール フォルダー", pt: "Pasta de instalação", zh: "安装目录", es: "Carpeta de instalación", de: "Installationsordner", fr: "Dossier d’installation", tr: "Kurulum klasörü", tw: "安裝目錄", uk: "Папка встановлення").to_string();
-    if !f.dir.is_empty() && f.file_exists {
-        out.push(Detail::Folder { label: dir_label, dir: f.dir.clone(), target: f.path.clone() });
-    } else {
-        out.push(Detail::Info(dir_label, if f.dir.is_empty() { dash() } else { f.dir.clone() }));
+    if let Some(feature) = known::describe(&f.clsid) {
+        out.push(Detail::Info(t!("Назначение", "Function", ar: "الوظيفة", ja: "機能", pt: "Função", zh: "功能", es: "Función", de: "Funktion", fr: "Fonction", tr: "İşlev", tw: "功能", uk: "Призначення").into(), feature.to_string()));
     }
     if !f.path.is_empty() {
-        out.push(Detail::Info(t!("Файл", "File", ar: "الملف", ja: "ファイル", pt: "Arquivo", zh: "文件", es: "Archivo", de: "Datei", fr: "Fichier", tr: "Dosya", tw: "檔案", uk: "Файл").into(), f.path.clone()));
+        let label = t!("Файл", "File", ar: "الملف", ja: "ファイル", pt: "Arquivo", zh: "文件", es: "Archivo", de: "Datei", fr: "Fichier", tr: "Dosya", tw: "檔案", uk: "Файл").to_string();
+        out.push(if f.file_exists { Detail::File { label, path: f.path.clone() } } else { Detail::Info(label, f.path.clone()) });
     } else if !f.package.is_empty() || !f.raw.is_empty() {
         let server = if !f.package.is_empty() { f.package.clone() } else { f.raw.clone() };
         out.push(Detail::Info(t!("Сервер / пакет", "Server / package", ar: "الخادم / الحزمة", ja: "サーバー / パッケージ", pt: "Servidor / pacote", zh: "程序 / 包", es: "Servidor / paquete", de: "Server / Paket", fr: "Serveur / package", tr: "Sunucu / paket", tw: "程式 / 套件", uk: "Сервер / пакет").into(), server));
@@ -237,10 +208,7 @@ pub(super) fn details(f: &Facts, roots: &[&str]) -> Vec<Detail> {
     if !f.description.is_empty() && f.description != f.name {
         out.push(Detail::Info(t!("Описание", "Description", ar: "الوصف", ja: "説明", pt: "Descrição", zh: "描述", es: "Descripción", de: "Beschreibung", fr: "Description", tr: "Açıklama", tw: "描述", uk: "Опис").into(), f.description.clone()));
     }
-    out.push(Detail::Info(t!("Способ загрузки", "Loaded as", ar: "طريقة التحميل", ja: "読み込み方式", pt: "Carregado como", zh: "加载方式", es: "Cargado como", de: "Geladen als", fr: "Chargé en tant que", tr: "Yükleme biçimi", tw: "載入方式", uk: "Спосіб завантаження").into(), if f.kind.is_empty() { dash() } else { f.kind.to_string() }));
-    out.push(Detail::Info(t!("Где зарегистрирован", "Registered under", ar: "مكان التسجيل", ja: "登録場所", pt: "Registrado em", zh: "注册位置", es: "Registrado en", de: "Registriert unter", fr: "Enregistré sous", tr: "Kayıtlı olduğu yer", tw: "註冊位置", uk: "Де зареєстровано").into(), if roots.is_empty() { dash() } else { roots.join(", ") }));
     out.push(Detail::Info(t!("Ключ реестра", "Registry key", ar: "مفتاح التسجيل", ja: "レジストリ キー", pt: "Chave do registro", zh: "注册表键", es: "Clave del registro", de: "Registrierungsschlüssel", fr: "Clé de registre", tr: "Kayıt defteri anahtarı", tw: "登錄機碼", uk: "Ключ реєстру").into(), if f.key.is_empty() { dash() } else { f.key.clone() }));
-    out.push(Detail::Info("CLSID".into(), f.clsid.clone()));
     out
 }
 

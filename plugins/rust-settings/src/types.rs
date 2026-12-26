@@ -28,8 +28,10 @@ pub(crate) enum Row {
     Wifi(wifi::Net, String),
     /// A non-clickable status row of the Default apps page: label, status text, colour (green check: done).
     State(String, String, Tone),
-    /// A right-click menu extension: its switch blocks or unblocks the CLSID.
+    /// A right-click menu extension: its switch blocks or unblocks the CLSID; a click elsewhere expands its details.
     Menu(menu::Entry),
+    /// A compact, indented detail line under an expanded right-click menu entry.
+    Detail(menu::Detail),
     /// An optional Windows update (id, title, picked): its switch picks it for "Install selected".
     Optional(String, String, bool),
     /// One row of the style gallery; like `Arrange`, every row draws its part of a two-row line of cards.
@@ -43,7 +45,6 @@ pub(crate) enum Row {
     /// Topbar live preview (`kind`: 0 clock, 1 island, 2 bar, 3 buttons) or 4-card position picker.
     BarPreview(u8, u8), BarPosition(u8), PowerOrder, BarMenuItem(u8, bool, bool),
 }
-
 /// What a slider sets.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Dial {
@@ -68,7 +69,6 @@ impl Dial {
         }
     }
 }
-
 /// A slider being dragged and the ends of its bar (device px).
 pub(crate) struct Drag {
     pub(crate) dial: Dial,

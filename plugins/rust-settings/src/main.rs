@@ -273,16 +273,19 @@ mod tests {
 
     #[test]
     fn rows_are_hit_by_position() {
-        assert_eq!(row_at(10, 76, 52, 3), None); // above the first row
-        assert_eq!(row_at(76, 76, 52, 3), Some(0));
-        assert_eq!(row_at(76 + 52 * 2 + 51, 76, 52, 3), Some(2));
-        assert_eq!(row_at(76 + 52 * 3, 76, 52, 3), None); // below the last row
+        let rows: Vec<Row> = (0..3).map(|_| Row::Info(String::new(), String::new())).collect();
+        let p = |v: i32| v;
+        assert_eq!(row_at(&rows, 10, 76, 0, &p), None); // above the first row
+        assert_eq!(row_at(&rows, 76, 76, 0, &p), Some(0));
+        assert_eq!(row_at(&rows, 76 + 52 * 2 + 51, 76, 0, &p), Some(2));
+        assert_eq!(row_at(&rows, 76 + 52 * 3, 76, 0, &p), None); // below the last row
     }
 
     #[test]
     fn short_pages_do_not_scroll_and_long_ones_stop_at_the_end() {
-        assert_eq!(max_scroll(3, 620), 0);
-        assert_eq!(max_scroll(20, 620), ROWS_TOP + ROW_H * 20 + 24 - 620);
+        let rows = |n: usize| -> Vec<Row> { (0..n).map(|_| Row::Info(String::new(), String::new())).collect() };
+        assert_eq!(max_scroll(&rows(3), 620), 0);
+        assert_eq!(max_scroll(&rows(20), 620), ROWS_TOP + ROW_H * 20 + 24 - 620);
     }
 
     #[test]
