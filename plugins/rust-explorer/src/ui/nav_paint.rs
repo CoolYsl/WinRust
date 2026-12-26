@@ -51,6 +51,7 @@ pub(crate) unsafe fn paint_nav(hwnd: HWND) {
             if it.path.as_os_str().is_empty() {
                 paint_heading(dc, it, i, y, right, hot, pin_hot, f_head, f_glyph);
                 y += sc(spacing.nav_head);
+                i += 1;
                 continue;
             }
             let hgt = nav_h(it);
