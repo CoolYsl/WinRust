@@ -10,6 +10,7 @@ use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_D
 const PAD: i32 = 6; // logical px left and right of the tiles (also top and bottom)
 const GAP: i32 = 4; // between two tiles
 const MIN_TILE: i32 = 80; // narrower than this and the grid takes another column
+const MAX_TILE: i32 = 92; // wider panes keep the columns close instead of stretching each tile
 
 /// The pane's client width: the grid's column count follows it while the pane is dragged wider or narrower.
 pub(crate) fn pane_w() -> i32 {
@@ -24,7 +25,8 @@ pub(crate) fn cols(w: i32) -> usize {
     (((w - sc(2 * PAD) + sc(GAP)) / (sc(MIN_TILE) + sc(GAP))).max(2)) as usize
 }
 
-fn tile_w(w: i32, c: usize) -> i32 { (w - sc(2 * PAD) - (c as i32 - 1) * sc(GAP)) / c as i32 }
+fn tile_w(w: i32, c: usize) -> i32 { ((w - sc(2 * PAD) - (c as i32 - 1) * sc(GAP)) / c as i32).clamp(1, sc(MAX_TILE)) }
+fn grid_left(w: i32, c: usize, tw: i32) -> i32 { ((w - (c as i32 * tw + (c as i32 - 1) * sc(GAP))) / 2).max(0) }
 
 /// Height of the grid block with `n` tiles in `w`; zero without tiles.
 pub(crate) fn block_h(w: i32, n: usize) -> i32 {
@@ -36,7 +38,7 @@ pub(crate) fn block_h(w: i32, n: usize) -> i32 {
 
 fn tile_rect(w: i32, top: i32, g: usize, c: usize) -> RECT {
     let (tw, gap, th) = (tile_w(w, c), sc(GAP), sc(compact::cur().nav_tile));
-    let left = sc(PAD) + (g % c) as i32 * (tw + gap);
+    let left = grid_left(w, c, tw) + (g % c) as i32 * (tw + gap);
     let y = top + sc(PAD) + (g / c) as i32 * (th + gap);
     rc(left, y, left + tw, y + th)
 }
@@ -44,9 +46,9 @@ fn tile_rect(w: i32, top: i32, g: usize, c: usize) -> RECT {
 /// The tile of a grid block under (x, y); `top` is the block's top edge in the pane.
 pub(crate) fn tile_at(w: i32, top: i32, x: i32, y: i32, n: usize) -> Option<usize> {
     let c = cols(w);
-    let (rx, ry) = (x - sc(PAD), y - top - sc(PAD));
-    if rx < 0 || ry < 0 { return None; }
     let (tw, gap, th) = (tile_w(w, c), sc(GAP), sc(compact::cur().nav_tile));
+    let (rx, ry) = (x - grid_left(w, c, tw), y - top - sc(PAD));
+    if rx < 0 || ry < 0 { return None; }
     let (col, row) = (rx / (tw + gap), ry / (th + gap));
     if col >= c as i32 || rx - col * (tw + gap) >= tw || ry - row * (th + gap) >= th { return None; }
     let g = row as usize * c + col as usize;
@@ -126,7 +128,8 @@ mod tests {
         assert_eq!(cols(300), 3);
         assert_eq!(cols(400), 4);
         assert_eq!(cols(480), 5);
-        assert_eq!(tile_w(232, 2), (232 - 12 - 4) / 2);
+        assert_eq!(tile_w(232, 2), 92); // capped: the two columns sit closer than the full half width
+        assert_eq!(tile_w(140, 2), (140 - 12 - 4) / 2); // the narrowest pane still fills its width
         assert_eq!(block_h(232, 8), 12 + 4 * 64 + 3 * 4);
         assert_eq!(block_h(232, 9), 12 + 5 * 64 + 4 * 4);
         assert_eq!(block_h(300, 9), 12 + 3 * 64 + 2 * 4);
@@ -135,13 +138,13 @@ mod tests {
 
     #[test]
     fn a_tile_hit_is_inside_its_cell_but_not_in_the_gap() {
-        let w = 232; // 2 columns: tile 108 wide, gap 4, padding 6
-        assert_eq!(tile_at(w, 0, 6, 6, 9), Some(0));
-        assert_eq!(tile_at(w, 0, 6 + 108 + 4 + 1, 6, 9), Some(1));
-        assert_eq!(tile_at(w, 0, 6 + 108, 6, 9), None); // in the gap between the two columns
-        assert_eq!(tile_at(w, 0, 6, 6 + 64, 9), None); // in the gap between two rows
-        assert_eq!(tile_at(w, 0, 6, 6 + 64 + 4, 9), Some(2));
-        assert_eq!(tile_at(w, 0, 6, 6 + 3 * 68, 7), Some(6)); // the last, shorter row keeps its first cell
-        assert_eq!(tile_at(w, 0, 6 + 108 + 4, 6 + 3 * 68, 7), None); // and has no second tile
+        let w = 232; // 2 columns: tile 92 wide (capped), gap 4, row starts at x = 22
+        assert_eq!(tile_at(w, 0, 22, 6, 9), Some(0));
+        assert_eq!(tile_at(w, 0, 22 + 92 + 4 + 1, 6, 9), Some(1));
+        assert_eq!(tile_at(w, 0, 22 + 92, 6, 9), None); // in the gap between the two columns
+        assert_eq!(tile_at(w, 0, 22, 6 + 64, 9), None); // in the gap between two rows
+        assert_eq!(tile_at(w, 0, 22, 6 + 64 + 4, 9), Some(2));
+        assert_eq!(tile_at(w, 0, 22, 6 + 3 * 68, 7), Some(6)); // the last, shorter row keeps its first cell
+        assert_eq!(tile_at(w, 0, 22 + 92 + 4, 6 + 3 * 68, 7), None); // and has no second tile
     }
 }
