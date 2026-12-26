@@ -100,12 +100,7 @@ pub(crate) fn menu_rows() -> Vec<Row> {
         let details = e.details.clone();
         rows.push(Row::Menu(e));
         if open {
-            for d in details {
-                rows.push(match d {
-                    menu::Detail::Info(l, v) => Row::Info(l, v),
-                    menu::Detail::Folder { label, dir, target } => Row::Item(label, dir, Cmd::Reveal(target)),
-                });
-            }
+            rows.extend(details.into_iter().map(Row::Detail));
         }
     }
     rows

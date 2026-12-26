@@ -15,14 +15,6 @@ pub(super) fn is_on(val: Option<u32>, on_when: u32, default: u32) -> bool {
     val.unwrap_or(default) == on_when
 }
 
-pub(super) fn row_at(y: i32, top: i32, h: i32, n: usize) -> Option<usize> {
-    if y < top {
-        return None;
-    }
-    let i = ((y - top) / h) as usize;
-    (i < n).then_some(i)
-}
-
 pub(super) fn os_name(product: &str, build: u32) -> String {
     // the registry still says "Windows 10" on Windows 11
     if build >= 22000 { product.replace("Windows 10", "Windows 11") } else { product.to_string() }

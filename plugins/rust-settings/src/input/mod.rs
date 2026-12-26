@@ -18,7 +18,7 @@ pub(super) fn row_at_scrolled(a: &App, cw: i32, x: i32, y: i32) -> Option<usize>
         return None;
     }
     let rows = &a.pages.get(a.page)?.rows;
-    row_at(y + p(a.scroll), p(ROWS_TOP), p(ROW_H), rows.len())
+    row_at(rows, y, p(ROWS_TOP), p(a.scroll), &p)
 }
 
 pub(super) fn click(x: i32, y: i32, cw: i32, ch: i32) -> Option<Act> {
@@ -53,8 +53,8 @@ pub(super) fn click(x: i32, y: i32, cw: i32, ch: i32) -> Option<Act> {
         };
         match row {
             Row::Cycle(_, _, op) if listed(*op) => {
-                let ((left, right), top) = (col(cw, a.dpi), p(ROWS_TOP + ROW_H * idx as i32) - p(a.scroll));
-                Some(Act::Pick(*op, idx, RECT { left, top, right: right - p(12), bottom: top + p(ROW_H) - p(8) }))
+                let ((left, right), top) = (col(cw, a.dpi), p(ROWS_TOP + row_top(rows, idx)) - p(a.scroll));
+                Some(Act::Pick(*op, idx, RECT { left, top, right: right - p(12), bottom: top + p(row_height(row)) - p(8) }))
             }
             Row::Cycle(_, _, op) => Some(Act::Do(*op)),
             Row::Slider(_, src) => {
@@ -81,12 +81,8 @@ pub(super) fn click(x: i32, y: i32, cw: i32, ch: i32) -> Option<Act> {
                 Some(Act::Flip(key, name, if on { 1 - on_when } else { *on_when }))
             }
             Row::Wifi(n, _) => Some(Act::Wifi(n.clone())),
-            Row::Menu(e) => {
-                // the switch on the right blocks or unblocks it; a click on the rest opens its details
-                let (_, right) = col(cw, a.dpi);
-                let inner_right = right - p(18);
-                if x >= inner_right - p(48) { Some(Act::Menu(e.clsid.clone(), !e.on)) } else { Some(Act::MenuToggle(e.clsid.clone())) }
-            }
+            Row::Menu(e) => menu::click(e, x, cw, a.dpi),
+            Row::Detail(d) => menu::click_detail(d),
             Row::Optional(id, ..) => Some(Act::Cmd(Cmd::PickUpdate(id.clone()))),
             Row::Adapter(ad, _) => Some(Act::Adapter(ad.name.clone())),
             Row::Switch(_, _, op) => Some(Act::Do(*op)),

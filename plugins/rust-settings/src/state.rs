@@ -101,6 +101,8 @@ pub(crate) const ICONS: [(&str, u32); 16] = [
 ];
 
 pub(crate) const ROW_H: i32 = 52;
+pub(crate) const DETAIL_H: i32 = 34; // an expanded detail line of the Right-click menu page
+pub(crate) const DETAIL_INDENT: i32 = 26; // its extra left indent
 pub(crate) const HEAD_GAP: i32 = 14; // the space between two cards, inside the height of a header row
 pub(crate) const HEAD: i32 = 100; // the strip above the page: title and caption buttons
 pub(crate) const ROWS_TOP: i32 = 106;
