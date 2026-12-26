@@ -27,6 +27,7 @@ mod chrome;
 mod nav_pins;
 mod drives;
 mod nav_sections;
+mod nav_grid;
 pub(crate) mod drive_tiles;
 mod nav_bar;
 mod nav_layout;

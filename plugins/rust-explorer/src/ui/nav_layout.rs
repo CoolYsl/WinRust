@@ -94,9 +94,23 @@ pub(crate) fn nav_clamp(cur: i32, by: i32, content: i32, view: i32) -> i32 {
     (cur + by).min(content - view).max(0)
 }
 
-/// The height of all the rows with the space around them (px).
+/// The height of all the rows and tile rows with the space around them (px).
 pub(crate) fn nav_content() -> i32 {
-    NAV.with_borrow(|n| n.iter().map(nav_h).sum::<i32>()) + sc(16)
+    let w = nav_grid::pane_w();
+    NAV.with_borrow(|n| {
+        let (mut h, mut i) = (0, 0);
+        while let Some(it) = n.get(i) {
+            if it.tile {
+                let cnt = n[i..].iter().take_while(|x| x.tile).count();
+                h += nav_grid::block_h(w, cnt);
+                i += cnt;
+            } else {
+                h += nav_h(it);
+                i += 1;
+            }
+        }
+        h
+    }) + sc(16)
 }
 
 pub(crate) unsafe fn nav_scroll(hwnd: HWND, by: i32) {
@@ -106,20 +120,31 @@ pub(crate) unsafe fn nav_scroll(hwnd: HWND, by: i32) {
     if NAVSCROLL.replace(s) != s { InvalidateRect(hwnd, ptr::null(), 0); }
 }
 
-/// Any row under y: a section heading too.
-pub(crate) fn nav_row_at(y: i32) -> Option<usize> {
+/// Any row or tile under (x, y): a section heading too.
+pub(crate) fn nav_row_at(x: i32, y: i32) -> Option<usize> {
+    let w = nav_grid::pane_w();
     let mut top = sc(8) - NAVSCROLL.get();
     NAV.with_borrow(|n| {
-        for (i, it) in n.iter().enumerate() {
+        let mut i = 0;
+        while let Some(it) = n.get(i) {
+            if it.tile {
+                let cnt = n[i..].iter().take_while(|x| x.tile).count();
+                let h = nav_grid::block_h(w, cnt);
+                if y >= top && y < top + h { return nav_grid::tile_at(w, top, x, y, cnt).map(|g| i + g); }
+                top += h;
+                i += cnt;
+                continue;
+            }
             let hgt = nav_h(it);
             if y >= top && y < top + hgt { return Some(i); }
             top += hgt;
+            i += 1;
         }
         None
     })
 }
 
-/// Item under y (None over headings or empty space).
-pub(crate) fn nav_hit(y: i32) -> Option<usize> {
-    nav_row_at(y).filter(|&i| NAV.with_borrow(|n| n.get(i).is_some_and(|it| !it.path.as_os_str().is_empty())))
+/// Item under (x, y) (None over headings or empty space).
+pub(crate) fn nav_hit(x: i32, y: i32) -> Option<usize> {
+    nav_row_at(x, y).filter(|&i| NAV.with_borrow(|n| n.get(i).is_some_and(|it| !it.path.as_os_str().is_empty())))
 }

@@ -18,7 +18,7 @@ pub(crate) fn clamp_nav_w(dip: i32, cw: i32, scale: f32) -> i32 {
 }
 
 #[derive(PartialEq)]
-pub(crate) struct NavItem { pub(crate) title: String, pub(crate) path: PathBuf, pub(crate) glyph: &'static str, pub(crate) cap: Option<(u64, u64)>, pub(crate) sec: Option<Section> } // empty path = section heading (`sec` says which); cap = (free, total) bytes of a drive
+pub(crate) struct NavItem { pub(crate) title: String, pub(crate) path: PathBuf, pub(crate) glyph: &'static str, pub(crate) cap: Option<(u64, u64)>, pub(crate) sec: Option<Section>, pub(crate) tile: bool } // empty path = section heading (`sec` says which); cap = (free, total) bytes of a drive; tile = a cell of the Quick access grid rather than a row
 
 pub(crate) const NAV_DRIVE: i32 = 52; // a drive row also shows how full it is
 
@@ -80,14 +80,17 @@ pub(crate) unsafe fn nav_on_grip(h: HWND, x: i32) -> bool {
     cr.right > 0 && x >= cr.right - sc(NAV_GRIP)
 }
 
-/// The Home row: its menu offers "Show OneDrive in Quick access" while that row is hidden.
+/// The Home tile's row: its menu offers "Show OneDrive in Quick access" while that tile is unpinned.
 pub const HOME_ROW: usize = 1;
-pub(crate) const FIRST_PIN: usize = HOME_ROW + 1; // after the Quick access heading and Home
-/// The fixed OneDrive row's glyph; pinned rows never use it, so it tells that row apart from a pin of the same folder.
+
+/// The first pinned row: after the Quick access heading and its grid of tiles.
+pub(crate) fn first_pin() -> usize { 1 + NAV.with_borrow(|n| n.iter().skip(1).take_while(|x| x.tile).count()) }
+/// The fixed OneDrive tile's glyph; pinned rows never use it, so it tells that tile apart from a pin of the same folder.
 pub(crate) const ONEDRIVE_GLYPH: &str = "\u{E753}";
 
 pub(crate) fn is_pin(i: usize) -> bool {
-    (FIRST_PIN..FIRST_PIN + PIN_COUNT.get()).contains(&i)
+    let first = first_pin();
+    (first..first + PIN_COUNT.get()).contains(&i)
 }
 
 /// The rows were read again (another window changed the pins, a drive came or went): a drag's row index means nothing now.
@@ -107,13 +110,22 @@ pub(crate) unsafe fn in_pane(h: HWND, x: i32) -> bool {
 
 /// The gap between the pins nearest to height `y`: 0 above the first pin, PIN_COUNT below the last.
 pub(crate) fn pin_gap(y: i32) -> usize {
+    let w = nav_grid::pane_w();
     let mut top = sc(8) - NAVSCROLL.get();
     NAV.with_borrow(|n| {
         let mut gap = 0;
-        for (i, it) in n.iter().enumerate().take(FIRST_PIN + PIN_COUNT.get()) {
+        let mut i = 0;
+        while let Some(it) = n.get(i) {
+            if it.tile {
+                let cnt = n[i..].iter().take_while(|x| x.tile).count();
+                top += nav_grid::block_h(w, cnt);
+                i += cnt;
+                continue;
+            }
             let hgt = nav_h(it);
             if is_pin(i) && y >= top + hgt / 2 { gap += 1; }
             top += hgt;
+            i += 1;
         }
         gap
     })
@@ -122,12 +134,12 @@ pub(crate) fn pin_gap(y: i32) -> usize {
 pub(crate) fn pin_rows() -> Vec<NavItem> {
     KNOWN_FOLDERS.with(|cell| {
         let folders = cell.get_or_init(pins::known_folders);
-        pins::load(folders).into_iter().map(|path| {
+        pins::load(folders).into_iter().filter(|p| !nav_grid::is_grid_folder(p)).map(|path| {
             let glyph = match folders.iter().find(|f| pins::same_path(&f.path, &path)) {
                 Some(f) => f.glyph,
                 None => if path.to_string_lossy().starts_with(r"\\") { "\u{E8CE}" } else { "\u{E718}" },
             };
-            NavItem { title: pins::title(&path, folders), path, glyph, cap: None, sec: None }
+            NavItem { title: pins::title(&path, folders), path, glyph, cap: None, sec: None, tile: false }
         }).collect()
     })
 }
@@ -144,7 +156,15 @@ pub fn save_pin(path: &Path, action: pins::Action) -> std::io::Result<()> {
 }
 
 pub fn save_pin_place(path: &Path, to: usize) -> std::io::Result<()> {
-    KNOWN_FOLDERS.with(|cell| pins::move_to(path, to, cell.get_or_init(pins::known_folders)))
+    KNOWN_FOLDERS.with(|cell| {
+        let folders = cell.get_or_init(pins::known_folders);
+        // `to` counts the visible pins only: find the pin it would sit above in the stored list (favorites in the grid have no row)
+        let full = pins::load(folders);
+        let without: Vec<PathBuf> = full.iter().filter(|p| !pins::same_path(p, path)).cloned().collect();
+        let target = without.iter().filter(|p| !nav_grid::is_grid_folder(p)).nth(to)
+            .and_then(|a| without.iter().position(|p| pins::same_path(p, a))).unwrap_or(without.len());
+        pins::move_to(path, target, folders)
+    })
 }
 
 /// The OneDrive folder, when OneDrive is set up for this user.
@@ -185,8 +205,9 @@ pub fn nav_refresh_pins() {
     let (shown, files) = NAV.with_borrow(|nav| (nav.iter().any(|x| x.glyph == ONEDRIVE_GLYPH), nav.iter().any(|x| x.path.as_os_str() == RECENT)));
     if shown != (onedrive().is_some() && !onedrive_hidden()) || files != recent_allowed() { nav_refresh(); return; }
     let rows = pin_rows();
+    let first = first_pin();
     let changed = NAV.with_borrow_mut(|nav| {
-        let range = FIRST_PIN..FIRST_PIN + PIN_COUNT.get();
+        let range = first..first + PIN_COUNT.get();
         let Some(old) = nav.get(range.clone()) else { return false; };
         if old == rows { return false; }
         PIN_COUNT.set(rows.len());
@@ -209,12 +230,12 @@ pub fn nav_refresh() {
 
 pub fn nav_window() -> isize { NAVWND.get() }
 
-/// The pane's item at height `y` and the folder it opens (for a drop onto it).
-pub fn nav_at(y: i32) -> Option<(usize, PathBuf)> { nav_hit(y).and_then(|i| nav_path(i).map(|p| (i, p))) }
+/// The pane's item at (x, y) and the folder it opens (for a drop onto it).
+pub fn nav_at(x: i32, y: i32) -> Option<(usize, PathBuf)> { nav_hit(x, y).and_then(|i| nav_path(i).map(|p| (i, p))) }
 
 /// A folder dropped on an empty part of the pane (the Quick access heading, the space around the items) is pinned there.
-pub fn nav_pin_zone(y: i32) -> bool {
-    y >= 0 && match nav_row_at(y) {
+pub fn nav_pin_zone(x: i32, y: i32) -> bool {
+    y >= 0 && match nav_row_at(x, y) {
         None => true,
         Some(i) => NAV.with_borrow(|n| n.get(i).is_some_and(|it| it.sec == Some(Section::Quick))),
     }

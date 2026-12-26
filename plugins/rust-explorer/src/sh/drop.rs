@@ -24,13 +24,13 @@ impl DropT {
         if self.own == nav {
             unsafe { ScreenToClient(nav as _, &mut p) };
             // a folder dropped on an empty part of the pane is pinned to Quick access, like Explorer
-            if let Some(h) = crate::ui::nav_at(p.y).filter(|(_, path)| !crate::ui::command_row(path)) {
+            if let Some(h) = crate::ui::nav_at(p.x, p.y).filter(|(_, path)| !crate::ui::command_row(path)) {
                 self.pin.set(false);
                 crate::ui::nav_pin_hot(false);
                 crate::ui::nav_hot(h.0 as i32);
                 return (!crate::this_pc(&h.1)).then_some(DropAt::Folder(h.1));
             }
-            let pin = self.pin_ok.get() && crate::ui::nav_pin_zone(p.y);
+            let pin = self.pin_ok.get() && crate::ui::nav_pin_zone(p.x, p.y);
             self.pin.set(pin);
             crate::ui::nav_hot(-1);
             crate::ui::nav_pin_hot(pin);
