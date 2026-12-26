@@ -1,23 +1,42 @@
 //! The right-click menu (#300): the COM extensions programs add to it, each of which Windows skips when its CLSID is listed
 //! under "Shell Extensions\Blocked". Only the HKCU list is written, so turning a row back on undoes it completely.
 //! Our entries carry the data "WinRust": uninstalling rust-settings removes exactly those (src/install/tools.rs).
-// shortcut: only COM handlers (7-Zip, antivirus, cloud drives...), not the plain "shell\verb" entries; add them if asked.
+//! shortcut: only COM handlers (7-Zip, antivirus, cloud drives...), not the plain "shell\verb" entries; add them if asked.
 
-use crate::sys::{self, wide};
-use std::{cell::RefCell, collections::HashMap, ptr::null_mut};
+mod detail;
+mod installed;
+mod known;
+
+use crate::sys;
+use std::{cell::RefCell, collections::{BTreeSet, HashMap}};
 use windows_sys::Win32::{Foundation::ERROR_SUCCESS, System::Registry::*};
+
+pub use detail::Detail;
 
 const BLOCKED: &str = r"Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked";
 const ROOTS: [&str; 6] = ["*", "AllFilesystemObjects", "Directory", r"Directory\Background", "Folder", "Drive"];
 
 thread_local! {
-    static FRIENDLY: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    /// What is known about each handler (module, program, company, function...), kept between page rebuilds.
+    static FACTS: RefCell<HashMap<String, detail::Facts>> = RefCell::new(HashMap::new());
+    /// The CLSID of the handler whose details are open on the Right-click menu page.
+    static OPEN: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
-fn bare_clsid(clsid: &str) -> &str { clsid.trim_end_matches('-') }
+/// Whether the details of `clsid` are open.
+pub fn is_open(clsid: &str) -> bool {
+    OPEN.with_borrow(|o| o.as_deref() == Some(clsid))
+}
+
+/// Opens or closes the details of `clsid`.
+pub fn toggle_open(clsid: &str) {
+    OPEN.with_borrow_mut(|o| *o = if o.as_deref() == Some(clsid) { None } else { Some(clsid.to_string()) });
+}
+
+pub(super) fn bare_clsid(clsid: &str) -> &str { clsid.trim_end_matches('-') }
 
 /// `%SystemRoot%\...` DLL paths as the registry stores them.
-fn expand_env(s: &str) -> String {
+pub(super) fn expand_env(s: &str) -> String {
     let (mut out, mut rest) = (String::new(), s);
     while let Some(a) = rest.find('%') {
         out.push_str(&rest[..a]);
@@ -30,58 +49,25 @@ fn expand_env(s: &str) -> String {
     out
 }
 
-/// The module behind a COM handler (`CLSID\{...}\InprocServer32`).
-fn handler_dll(clsid: &str) -> Option<String> {
-    let key = format!(r"CLSID\{}\InprocServer32", bare_clsid(clsid));
-    let raw = sys::string_long(HKEY_CLASSES_ROOT, &key, "").or_else(|| sys::string(HKEY_CLASSES_ROOT, &key, ""))?;
-    let raw = raw.trim().trim_matches('"');
-    (!raw.is_empty()).then(|| expand_env(raw))
-}
-
-/// FileDescription (else ProductName) of a third-party handler DLL: the readable name people know, where the handler
-/// key only says "HRShell" or "AABdzCtx". Windows' own modules keep the registry key name.
-fn dll_label(clsid: &str) -> Option<String> {
-    use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
-    let dll = handler_dll(clsid)?;
-    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()).to_ascii_lowercase();
-    if dll.to_ascii_lowercase().starts_with(&sys_root) { return None; }
-    unsafe {
-        let w = wide(&dll);
-        let size = GetFileVersionInfoSizeW(w.as_ptr(), null_mut());
-        if size == 0 { return None; }
-        let mut buf = vec![0u8; size as usize];
-        if GetFileVersionInfoW(w.as_ptr(), 0, size, buf.as_mut_ptr() as _) == 0 { return None; }
-        let (mut p, mut n) = (null_mut(), 0u32);
-        if VerQueryValueW(buf.as_ptr() as _, wide(r"\VarFileInfo\Translation").as_ptr(), &mut p, &mut n) == 0 || n < 4 { return None; }
-        let (lang, cp) = (*(p as *const u16), *(p as *const u16).add(1));
-        for key in ["FileDescription", "ProductName"] {
-            let q = wide(&format!(r"\StringFileInfo\{lang:04x}{cp:04x}\{key}"));
-            let (mut v, mut vn) = (null_mut(), 0u32);
-            if VerQueryValueW(buf.as_ptr() as _, q.as_ptr(), &mut v, &mut vn) != 0 && vn > 1 {
-                let s = String::from_utf16_lossy(std::slice::from_raw_parts(v as *const u16, vn as usize - 1)).trim().to_string();
-                if !s.is_empty() && s.len() <= 64 && !s.contains('<') && !s.starts_with("TODO") && s != "FileDescription" { return Some(s); }
-            }
+/// The readable title the page shows: the handler's own key name ("7-Zip"), a bare CLSID's class name, or a third-party
+/// module's FileDescription/ProductName. An installed program's name or the module's file stem are the last resorts.
+fn display_name(key: &str, clsid: &str, module_path: &str, label: Option<&str>, program: &str) -> String {
+    let id = bare_clsid(clsid);
+    let base = if key.starts_with('{') {
+        sys::string(HKEY_CLASSES_ROOT, &format!(r"CLSID\{}", id), "").filter(|s| !s.is_empty()).unwrap_or_else(|| key.to_string())
+    } else { key.to_string() };
+    // a third-party module's own description reads better than "HRShell" / "AABdzCtx"; Windows' modules keep the key name
+    if !module_path.is_empty() && !detail::is_system_path(module_path) {
+        if let Some(name) = label { return name.to_string(); }
+    }
+    if !base.is_empty() && !base.starts_with('{') { return base; }
+    if !program.is_empty() { return program.to_string(); }
+    if !module_path.is_empty() {
+        if let Some(stem) = std::path::Path::new(module_path).file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()) {
+            return stem.to_string();
         }
     }
-    None
-}
-
-/// The readable label of a handler; the DLL description is looked up once per CLSID.
-fn display_name(key: &str, clsid: &str) -> String {
-    let base = if key.starts_with('{') {
-        sys::string(HKEY_CLASSES_ROOT, &format!(r"CLSID\{}", bare_clsid(clsid)), "").filter(|s| !s.is_empty()).unwrap_or_else(|| key.to_string())
-    } else { key.to_string() };
-    let id = bare_clsid(clsid);
-    if let Some(cached) = FRIENDLY.with_borrow(|m| m.get(id).cloned()) { return cached; }
-    let Some(label) = dll_label(clsid) else { return base };
-    FRIENDLY.with_borrow_mut(|m| { m.insert(id.to_string(), label.clone()); });
-    label
-}
-
-pub struct Entry {
-    pub name: String,
-    pub clsid: String,
-    pub on: bool,
+    if base.is_empty() { clsid.to_string() } else { base }
 }
 
 /// A handler CLSID in canonical form. Some installers write an extra dash ("{...-}") and Windows still loads them,
@@ -106,23 +92,52 @@ fn blocked(root: HKEY, clsid: &str) -> bool {
     sys::string(root, BLOCKED, clsid).is_some()
 }
 
+/// One right-click menu extension: the title and subtitle of its row, its switch state, and the lines shown when the row
+/// is expanded (company, program, function, install folder with its folder button, CLSID...).
+pub struct Entry {
+    pub name: String,
+    /// Shown under the name: the program (matched against installed programs), the module path and the CLSID.
+    pub subtitle: String,
+    pub clsid: String,
+    pub on: bool,
+    pub details: Vec<Detail>,
+}
+
 /// Every handler once, by name. The ones blocked for all users (HKLM) are left out: they can't be turned on from here.
 pub fn entries() -> Vec<Entry> {
-    let mut out: Vec<Entry> = vec![];
+    let mut seen: HashMap<String, (String, BTreeSet<&'static str>)> = HashMap::new();
+    let mut order: Vec<String> = vec![];
     for r in ROOTS {
         let base = format!(r"{r}\shellex\ContextMenuHandlers");
         for key in sys::subkeys(HKEY_CLASSES_ROOT, &base) {
             let value = sys::string(HKEY_CLASSES_ROOT, &format!(r"{base}\{key}"), "");
             let Some(clsid) = clsid_of(&key, value.as_deref()) else { continue };
-            if out.iter().any(|e| e.clsid == clsid) || blocked(HKEY_LOCAL_MACHINE, &clsid) {
+            if let Some((_, roots)) = seen.get_mut(&clsid) {
+                roots.insert(r);
                 continue;
             }
-            // the key name says more than the class name ("7-Zip" vs "7-Zip Shell Extension"); a bare CLSID needs the class name
-            let name = display_name(&key, &clsid);
-            let on = !blocked(HKEY_CURRENT_USER, &clsid);
-            out.push(Entry { name, clsid, on });
+            if blocked(HKEY_LOCAL_MACHINE, &clsid) { continue; }
+            seen.insert(clsid.clone(), (key, BTreeSet::from([r])));
+            order.push(clsid);
         }
     }
+    let mut out: Vec<Entry> = order.into_iter().map(|clsid| {
+        let (key, roots) = &seen[&clsid];
+        let facts = FACTS.with_borrow_mut(|cache| {
+            if let Some(f) = cache.get(&clsid) { return f.clone(); }
+            let f = detail::facts(key, &clsid);
+            cache.insert(clsid.clone(), f.clone());
+            f
+        });
+        let roots: Vec<&'static str> = roots.iter().copied().collect();
+        Entry {
+            name: facts.name.clone(),
+            subtitle: detail::subtitle(&facts),
+            details: detail::details(&facts, &roots),
+            clsid: clsid.clone(),
+            on: !blocked(HKEY_CURRENT_USER, &clsid),
+        }
+    }).collect();
     out.sort_by_key(|e| e.name.to_lowercase());
     out
 }
@@ -130,10 +145,10 @@ pub fn entries() -> Vec<Entry> {
 pub fn set(clsid: &str, on: bool) {
     unsafe {
         if on {
-            RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(BLOCKED).as_ptr(), wide(clsid).as_ptr());
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, sys::wide(BLOCKED).as_ptr(), sys::wide(clsid).as_ptr());
         } else {
-            let data = wide("WinRust");
-            let rc = RegSetKeyValueW(HKEY_CURRENT_USER, wide(BLOCKED).as_ptr(), wide(clsid).as_ptr(), REG_SZ, data.as_ptr() as _, (data.len() * 2) as u32);
+            let data = sys::wide("WinRust");
+            let rc = RegSetKeyValueW(HKEY_CURRENT_USER, sys::wide(BLOCKED).as_ptr(), sys::wide(clsid).as_ptr(), REG_SZ, data.as_ptr() as _, (data.len() * 2) as u32);
             debug_assert_eq!(rc, ERROR_SUCCESS);
         }
     }
@@ -141,7 +156,7 @@ pub fn set(clsid: &str, on: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{clsid_of, canonical_clsid};
+    use super::{clsid_of, canonical_clsid, display_name};
 
     #[test]
     fn the_clsid_is_the_value_or_the_key_name() {
@@ -157,5 +172,15 @@ mod tests {
         assert_eq!(canonical_clsid("{23170F69-40C1-278A-1000-000100020000-}").as_deref(), Some(id));
         assert_eq!(canonical_clsid(id.to_lowercase().as_str()).as_deref(), Some(id));
         assert_eq!(canonical_clsid("{23170F69-40C1-278A-1000-00010002000}"), None);
+    }
+
+    #[test]
+    fn display_names_fall_back_from_key_to_program_to_file_stem() {
+        let id = "{11111111-2222-3333-4444-555555555555}";
+        assert_eq!(display_name("7-Zip", id, r"C:\Program Files\7-Zip\7-zip.dll", Some("7-Zip Shell Extension"), "7-Zip"), "7-Zip Shell Extension");
+        assert_eq!(display_name(id, id, r"C:\Windows\System32\shell32.dll", Some("Windows Shell"), "Microsoft Windows"), "Microsoft Windows");
+        assert_eq!(display_name("HRShell", id, r"C:\Windows\System32\shell32.dll", Some("Windows Shell"), ""), "HRShell");
+        assert_eq!(display_name(id, id, "", None, "Some Program"), "Some Program");
+        assert_eq!(display_name(id, id, r"C:\Apps\foo\bar.dll", None, ""), "bar");
     }
 }
