@@ -163,7 +163,7 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
     // bar (UIPI drops it), so it is done here too (#105). Next to explorer its switcher is only the fallback (timer 7):
     // it can stop reacting to the key until explorer restarts. One input method: nothing to switch, the key goes on.
     if k.vkCode == VK_SPACE as u32 && held_win() && !held(VK_CONTROL) && !held(VK_MENU)
-        && lang::takes_win_space(lang::CAN_SWITCH.load(Relaxed), system_switcher(), own_foreground(), lang::OWN_SWITCH.load(Relaxed))
+        && lang::CAN_SWITCH.load(Relaxed)
     {
         if down0 {
             suppress_start(); // a key between Win down and up: no Start menu on release

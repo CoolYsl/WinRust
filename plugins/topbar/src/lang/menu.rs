@@ -171,7 +171,7 @@ unsafe fn picker(cx: i32, bar: HWND) {
 }
 
 /// The window in front is one of the bar's own (Start, a flyout).
-pub(crate) unsafe fn own_foreground() -> bool {
+unsafe fn own_foreground() -> bool {
     let mut pid = 0u32;
     GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
     pid == std::process::id()

@@ -1,5 +1,5 @@
 use super::*;
-use super::layouts::{LANG_TRY, input_thread, update_own_switch};
+use super::layouts::{LANG_TRY, input_thread, update_can_switch};
 use super::menu::follow_in_picker;
 use std::sync::mpsc;
 use windows_sys::Win32::{System::{SystemServices::LANG_CHINESE, Threading::GetCurrentThreadId}, UI::Input::Ime::{IME_CMODE_NATIVE, ImmGetDefaultIMEWnd}};
@@ -186,7 +186,7 @@ pub(crate) unsafe fn lang_ready(bar: HWND) {
         refresh_lang();
         return;
     }
-    update_own_switch(source);
+    update_can_switch(source);
     let changed = profile::update(layout);
     if changed { LANG_SOURCE.set(None); }
     if update_language_label(&result) || changed {
