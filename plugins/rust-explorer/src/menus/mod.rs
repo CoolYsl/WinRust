@@ -257,14 +257,7 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
             let made = make_shortcuts(h, paths, dir);
             reload_then(h, move || if !desk() && !made.is_empty() { unsafe { select_paths(&made) } });
         }
-        Ok(sh::MenuChoice::Custom(MENU_SHORTCUT_DESKTOP)) => {
-            // WinRust's own SendTo-desktop action: the Shell's SendTo Desktop item is missing from the menu built off the
-            // shell's folder view, so create the shortcut on the user's Desktop directly (the desktop watcher refreshes it).
-            if let Some(desktop_dir) = sh::desktop_dirs().into_iter().next() {
-                let made = make_shortcuts(h, paths, &desktop_dir);
-                if desk() && !made.is_empty() { reload(h); }
-            }
-        }
+        Ok(sh::MenuChoice::Custom(MENU_SHORTCUT_DESKTOP)) => shortcuts_on_desktop(h, paths),
         Ok(sh::MenuChoice::Custom(MENU_PROPERTIES)) => properties_many(h, paths),
         Ok(sh::MenuChoice::Custom(MENU_WALLPAPER)) => set_wallpaper(h, &paths[0]),
         Ok(sh::MenuChoice::Custom(id)) if screens.iter().any(|s| s.0 == id) => set_screen_wallpaper(h, (id - MENU_WALLPAPER_SCREEN) as usize, &paths[0]),

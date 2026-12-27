@@ -42,6 +42,7 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `fly/menus.rs` | context menus and the output device list. |
 | `fly/menu_keys.rs` | the arrows, Home, End and Enter in a menu. |
 | `fly/panel_keys.rs` | the keyboard in the quick settings, Wi-Fi and Bluetooth panels. |
+| `fly/mixer/` | built-in Volume Mixer flyout: master output, per-app Core Audio sliders and mute (`mod.rs`, `audio.rs`, `layout.rs`, `meta.rs`, `writer.rs`). |
 | `fly/radio/` | Wi-Fi networks, the radio and brightness. |
 | `fly/start/` | Start: the app list, groups, search scoring and pins (`mod.rs`, `catalog.rs`, `favorites.rs`, `filter.rs`, `layout.rs`, `loader.rs`, `pins_io.rs`, `start_tests.rs`). |
 | `fly/start_bar.rs` | the scrollbar of Start's list, in all its layouts. |

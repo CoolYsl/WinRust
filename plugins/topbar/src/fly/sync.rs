@@ -53,6 +53,14 @@ pub(super) fn bt_busy_outcome(settled: bool, elapsed_ms: u64) -> BtBusyState {
     }
 }
 
+/// Requests an immediate per-app session refresh while the Volume Mixer flyout is open (e.g. default device changed).
+pub(crate) fn refresh_mixer() {
+    if FLY.get() == Some(Kind::Mixer) {
+        mixer::refresh_read();
+        wake_reads(READS_READY);
+    }
+}
+
 pub(super) unsafe fn deliver_reads(hw: HWND, k: Kind) {
     let generation = READ_GENERATION.get();
     let quick = QUICK_READ.with_borrow_mut(|slot| slot.take(generation));
@@ -153,6 +161,9 @@ pub(super) unsafe fn deliver_reads(hw: HWND, k: Kind) {
         BT_DEVS.set(snap.devs);
         redraw = true;
     }
+    if k == Kind::Mixer && mixer::deliver(generation) {
+        redraw = true;
+    }
     if redraw {
         resize_state_panel(hw, k);
         InvalidateRect(hw, null(), 0);
@@ -173,6 +184,9 @@ pub(super) unsafe fn deliver_reads(hw: HWND, k: Kind) {
     }
     if matches!(k, Kind::Bt | Kind::Quick) {
         BT_READ.with_borrow_mut(|slot| slot.start(generation, read_bt, wake));
+    }
+    if k == Kind::Mixer {
+        mixer::start_read(generation, wake);
     }
 }
 

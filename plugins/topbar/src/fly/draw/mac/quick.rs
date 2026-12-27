@@ -123,6 +123,12 @@ pub(in crate::fly::draw) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn 
         let vpct = crate::slider::shown_volume((vol, muted));
         slider(y, rc, vpct as f32 / 100.0, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, if muted { BAD } else { icon_ink() }, Some(Act::Mute));
     }
+    if let Some(mr) = at(Act::Mixer) {
+        wash(dc, mr, if hot(Act::Mixer) { 0.18 } else { 0.09 }, sc(16));
+        SelectObject(dc, f_glyph);
+        let mixer = if winrust_common::style::icon_face() == "Segoe Fluent Icons" { "\u{F4C3}" } else { "\u{E9E9}" };
+        crate::status::themes::control(dc, mixer, mr, pal().text, DT_CENTER);
+    }
     // where the sound goes: the device's name in a capsule, a click lists the others to switch to
     if let Some(row) = at(Act::Outputs) {
         wash(dc, row, if hot(Act::Outputs) { 0.17 } else { 0.08 }, (row.bottom - row.top) / 2);

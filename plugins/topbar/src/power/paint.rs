@@ -70,7 +70,7 @@ unsafe fn navigation_font(cell: RECT, fallback: HFONT) -> HFONT {
 }
 
 /// The icon font at `px` device pixels, or `fallback`.
-pub(crate) unsafe fn symbol_font(px: i32, fallback: HFONT) -> HFONT {
+unsafe fn symbol_font(px: i32, fallback: HFONT) -> HFONT {
     thread_local! {
         static NAV_FONTS: Cell<[(u64, HFONT); 4]> = const { Cell::new([(0, null_mut()); 4]) };
     }

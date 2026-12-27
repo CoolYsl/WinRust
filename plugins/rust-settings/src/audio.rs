@@ -5,13 +5,10 @@ use std::{cell::RefCell, ptr::null, rc::Rc};
 
 pub mod app_out;
 pub use winrust_common::audio::{Dev, default_name, devices, set_default};
-use winrust_common::audio::{default_device, dev_id};
-use windows::{
-    Win32::{
-        Media::Audio::{DEVICE_STATE_ACTIVE, Endpoints::IAudioEndpointVolume, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eRender},
-        System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx},
-    },
-    core::Interface,
+use winrust_common::audio::{default_device, filter_app_volumes, render_sessions};
+use windows::Win32::{
+    Media::Audio::{Endpoints::IAudioEndpointVolume, IAudioSessionControl2, ISimpleAudioVolume},
+    System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoInitializeEx},
 };
 
 pub fn init() {
@@ -35,16 +32,8 @@ fn endpoint(mic: bool) -> Option<IAudioEndpointVolume> {
 
 // ---- apps ----
 
-fn sessions(d: Option<IMMDevice>) -> Vec<IAudioSessionControl2> {
-    unsafe {
-        let Some(m) = d.and_then(|d| d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).ok()) else { return vec![] };
-        let Ok(list) = m.GetSessionEnumerator() else { return vec![] };
-        (0..list.GetCount().unwrap_or(0)).filter_map(|i| list.GetSession(i).ok()).filter_map(|s| s.cast::<IAudioSessionControl2>().ok()).collect()
-    }
-}
-
 thread_local! {
-    static SESSIONS: RefCell<Option<Rc<Vec<IAudioSessionControl2>>>> = const { RefCell::new(None) };
+    static SESSIONS: RefCell<Option<Rc<Vec<(bool, IAudioSessionControl2)>>>> = const { RefCell::new(None) };
     static OUTPUTS: RefCell<Option<Rc<Vec<Dev>>>> = const { RefCell::new(None) };
 }
 
@@ -63,57 +52,32 @@ pub fn outputs() -> Rc<Vec<Dev>> {
     v
 }
 
-fn all_sessions() -> Rc<Vec<IAudioSessionControl2>> {
+fn all_sessions() -> Rc<Vec<(bool, IAudioSessionControl2)>> {
     if let Some(v) = SESSIONS.with_borrow(Clone::clone) {
         return v;
     }
-    let v = Rc::new(read_sessions());
+    let v = Rc::new(render_sessions(default_device(false)));
     SESSIONS.set(Some(v.clone()));
-    v
-}
-
-/// The sessions of the default playback device, then those of the others: an app can have a device of its own.
-fn read_sessions() -> Vec<IAudioSessionControl2> {
-    let default = default_device(false);
-    let used = default.as_ref().and_then(dev_id);
-    let mut v = sessions(default);
-    unsafe {
-        let Ok(all) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL).and_then(|e| e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)) else { return v };
-        for d in (0..all.GetCount().unwrap_or(0)).filter_map(|i| all.Item(i).ok()).filter(|d| dev_id(d) != used) {
-            v.extend(sessions(Some(d)));
-        }
-    }
     v
 }
 
 /// (name, image path) of a process: ("chrome", "C:\\…\\chrome.exe").
 fn proc_info(pid: u32) -> Option<(String, String)> {
-    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::*};
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() {
-            return None;
-        }
-        let mut buf = [0u16; 520];
-        let mut n = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n) != 0;
-        CloseHandle(h);
-        if !ok {
-            return None;
-        }
-        let path = String::from_utf16_lossy(&buf[..n as usize]);
-        let name = path.rsplit('\\').next().unwrap_or(&path).trim_end_matches(".exe").to_string();
-        Some((name, path))
-    }
+    let path = winrust_common::proc::exe_path(pid)?;
+    let name = path.rsplit('\\').next().unwrap_or(&path).trim_end_matches(".exe").to_string();
+    Some((name, path))
 }
 
 /// The apps with an audio session: (pid, name, image path), one entry per process, by name.
 /// The path is None for system sounds (pid 0) and when the process cannot be opened.
 pub fn apps() -> Vec<(u32, String, Option<String>)> {
     let mut out: Vec<(u32, String, Option<String>)> = vec![];
-    for s in all_sessions().iter() {
+    for &(on_default, ref s) in all_sessions().iter() {
         let pid = unsafe { s.GetProcessId() }.unwrap_or(0);
         let system = unsafe { s.IsSystemSoundsSession() }.0 == 0; // S_OK: it is the system sounds session
+        if system && !on_default {
+            continue;
+        }
         let pid = if system { 0 } else { pid };
         if out.iter().any(|o| o.0 == pid) {
             continue;
@@ -133,14 +97,7 @@ pub fn apps() -> Vec<(u32, String, Option<String>)> {
 }
 
 fn app_volumes(pid: u32) -> Vec<ISimpleAudioVolume> {
-    let v = if pid == 0 { Rc::new(sessions(default_device(false))) } else { all_sessions() };
-    v.iter()
-        .filter(|s| {
-            let sys = unsafe { s.IsSystemSoundsSession() }.0 == 0;
-            if pid == 0 { sys } else { !sys && unsafe { s.GetProcessId() }.ok() == Some(pid) }
-        })
-        .filter_map(|s| s.cast::<ISimpleAudioVolume>().ok())
-        .collect()
+    filter_app_volumes(&all_sessions(), &[pid])
 }
 
 // ---- volume and mute ----

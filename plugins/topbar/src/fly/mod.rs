@@ -7,6 +7,7 @@ mod radio;
 mod bt;
 mod cal_keys;
 mod cal_wheel;
+mod mixer;
 mod calendar;
 mod cal_clock;
 mod quick_time;
@@ -59,7 +60,7 @@ pub(crate) use panel::{move_over_pill, preview_type, sweep_ghost, toggle_month, 
 pub(crate) use pos::{move_menu, move_to_bar};
 pub use state::{MItem, sleep_now};
 pub(crate) use state::{active_hwnd, menu_row_h, menu_width};
-pub(crate) use sync::{brightness_changed, bt_changed, radios_changed, wifi_changed};
+pub(crate) use sync::{brightness_changed, bt_changed, radios_changed, refresh_mixer, wifi_changed};
 use reads::ReadSlot;
 pub(crate) use appicons::*;
 pub(crate) use start::*;
@@ -85,6 +86,7 @@ pub enum Kind {
     Volume,
     Wifi,
     Bt,
+    Mixer,
     Cal,
     Start,
     Menu, // right-click menu of the bar
@@ -94,7 +96,11 @@ pub enum Kind {
 enum Act {
     VolSlide,
     Outputs,
-    Mixer, // the button after the volume slider: Windows' volume mixer, one slider per app
+    Mixer, // the button after the volume slider: built-in Volume Mixer flyout
+    MixerBack,
+    MixerOutputs,
+    AppMute(u64),
+    AppSlide(u64),
     BrightSlide,
     Mute,
     WifiSwitch,
@@ -116,6 +122,7 @@ enum Act {
     Menu(u8),
     MenuClose(u8), // the × of a closable menu row
     MenuHead, // the menu's header when the caller gave it an action (#713)
+    MenuBack, // the menu header's back button on the right (e.g. Audio output returning to Quick / Mixer)
     CalPrev,
     CalNext,
     CalToday,
@@ -149,33 +156,6 @@ enum Act {
     Link(u8),   // a place or a tool at the right of Start (macOS style): index into START_LINKS
     Tool(i32),  // Win7 tools dropdown: the bar key of the tool (SEARCH, TASKVIEW, TRASH, GEAR)
 }
-struct Net {
-    ssid: String, // the label shown: unique per SSID, see ssid_label
-    raw: Vec<u8>, // the SSID bytes themselves: identity, and what a new profile's SSID block needs
-    q: i32,
-    secure: bool,
-    profile: Option<String>,
-    connected: bool,
-    auth: i32,
-    g: windows_sys::core::GUID, // the adapter that sees it
-    adapter: String, // connected and several adapters: the name of the one in use (#1572)
-    ways: Vec<Way>, // the adapters that see it and are not connected to it
-    conn: Option<Conn>,
-}
-/// The adapter to disconnect for the Disconnect action on network `i`: only that network's adapter,
-/// never every Wi-Fi adapter (a second adapter may carry another connection, #1335).
-fn disconnect_target(nets: &[Net], i: usize) -> Option<windows_sys::core::GUID> {
-    nets.get(i).map(|n| n.g)
-}
-struct Conn {
-    ssid: String,
-    raw: Vec<u8>,
-    auth: i32,
-    q: i32,
-    rx: u32, // Mbps
-    tx: u32,
-    phy: &'static str,
-}
 pub static PREVIEW: AtomicBool = AtomicBool::new(false); // `--preview`: stays open without focus
 const READS_READY: u32 = WM_APP + 1;
 const WIFI_CHANGED: u32 = WM_APP + 2;
@@ -197,18 +177,9 @@ const GRID_H: i32 = 82;
 const GROUP: &str = "group:";
 static OPEN_GROUP: Mutex<String> = Mutex::new(String::new());
 
-const EN_CHARS: [char; 33] = [
-    'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '`',
-];
-const RU_CHARS: [char; 33] = [
-    'й', 'ц', 'у', 'к', 'е', 'н', 'г', 'ш', 'щ', 'з', 'х', 'ъ', 'ф', 'ы', 'в', 'а', 'п', 'р', 'о', 'л', 'д', 'ж', 'э', 'я', 'ч', 'с', 'м', 'и', 'т', 'ь', 'б', 'ю', 'ё',
-];
-
 /// The same keys typed in the other layout: "сркщьу" -> "chrome", "ntktuhfv" -> "телеграм".
 fn flip_layout(q: &str) -> String {
-    q.chars()
-        .map(|c| EN_CHARS.iter().position(|&x| x == c).map(|i| RU_CHARS[i]).or_else(|| RU_CHARS.iter().position(|&x| x == c).map(|i| EN_CHARS[i])).unwrap_or(c))
-        .collect()
+    winrust_common::search::flip_layout(q)
 }
 
 // ---------- apps pinned to the Start panel (empty at first; added from right-click menus) ----------

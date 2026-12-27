@@ -89,6 +89,7 @@ fn show_menu(cx: i32, head: Option<(HICON, &'static str, String, String)>, items
     MITEMS.set(items);
     MHEAD.set(head);
     MHEAD_ACT.set(None);
+    MBACK.set(MBACK_NEXT.take());
     MPICK.set(Some(Box::new(pick)));
     MCLOSE.set(None);
     MKEYS.set((String::new(), Vec::new()));
@@ -104,10 +105,11 @@ pub fn mark_menu(on: usize) {
 
 pub(super) fn pick_menu(i: usize) {
     let pick = MPICK.take();
+    PICK_BAR.set(unsafe { second_bar() });
     close();
-    MCLOSE.take();
-    MHEAD_ACT.take();
+    MCLOSE.take(); MHEAD_ACT.take(); MBACK.take();
     if let Some(pick) = pick { pick(i); }
+    PICK_BAR.set(None);
 }
 
 /// What the × of a closable row of the menu just opened does: gets that row's index. The menu closes, nothing is picked.
@@ -143,27 +145,26 @@ pub fn menu_keys(keys: Vec<&'static str>) {
 
 /// (top, bottom) of each menu item in logical px, and the panel height.
 pub(super) fn menu_rows() -> (Vec<(i32, i32)>, i32) {
-    let mut y = if MHEAD.with_borrow(|h| h.is_some()) { mhead_h() + 9 } else { 6 };
+    let (margin, sep_h) = (winrust_common::style::MENU_OUTER_MARGIN, winrust_common::style::MENU_SEP_H);
+    let mut y = if MHEAD.with_borrow(|h| h.is_some()) { mhead_h() + sep_h } else { margin };
     // a long menu on a small or scaled screen gets lower rows instead of running off it
     let row = MITEMS.with_borrow(|m| {
         let count = |f: fn(&MItem) -> bool| m.iter().filter(|i| f(i)).count() as i32;
         let (heads, seps, subs) = (count(|i| i.head), count(|i| i.sep), count(|i| !i.sub.is_empty()));
         let room = (unsafe { GetSystemMetrics(SM_CYSCREEN) } - bar_h() - sc(24)) * 100 / sc(100).max(1);
-        ((room - y - 6 - MCAPTION * heads - 9 * seps - MSUB * subs) / (m.len() as i32 - heads).max(1)).clamp(22, mrow())
+        ((room - y - margin - MCAPTION * heads - sep_h * seps - MSUB * subs) / (m.len() as i32 - heads).max(1)).clamp(22, mrow())
     });
     let rows = MITEMS.with_borrow(|m| {
         m.iter()
             .map(|it| {
-                if it.sep {
-                    y += 9;
-                }
+                if it.sep { y += sep_h; }
                 let h = if it.head { MCAPTION } else if it.sub.is_empty() { row } else { row + MSUB };
                 y += h;
                 (y - h, y)
             })
             .collect()
     });
-    (rows, y + 6)
+    (rows, y + margin)
 }
 
 /// Height of a section caption row (logical px).
@@ -292,7 +293,7 @@ pub(crate) fn admin_label() -> &'static str {
 
 
 mod actions;
-pub(in crate::fly) use actions::{app_menu, app_menu_of, app_menu_path, open_mixer, output_title, safe_admin_target};
+pub(in crate::fly) use actions::{app_menu, app_menu_of, app_menu_path, menu_back_rect, output_menu_returning, output_title, run_menu_back, safe_admin_target};
 pub(crate) use actions::{output_menu, speaker_menu};
 #[cfg(test)]
-pub(in crate::fly) use actions::{output_items};
+pub(in crate::fly) use actions::{menu_back, output_items};

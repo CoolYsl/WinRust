@@ -56,8 +56,12 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                 }
             }
             if DRAG.get() != 0 {
-                let want = if DRAG.get() == 1 { Act::VolSlide } else { Act::BrightSlide };
-                let changed = rects(k).into_iter().find(|(_, a)| *a == want).is_some_and(|(rc, a)| slide(k, a, x, rc));
+                let changed = if DRAG.get() == 3 {
+                    mixer::drag_move(x)
+                } else {
+                    let want = if DRAG.get() == 1 { Act::VolSlide } else { Act::BrightSlide };
+                    rects(k).into_iter().find(|(_, a)| *a == want).is_some_and(|(rc, a)| slide(k, a, x, rc))
+                };
                 if changed {
                     InvalidateRect(hw, null(), 0);
                 }
@@ -199,6 +203,9 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
             }
             let d = DRAG.replace(0);
             if d != 0 {
+                if d == 3 {
+                    mixer::drag_end(); // clear drag state before ReleaseCapture triggers WM_CAPTURECHANGED
+                }
                 ReleaseCapture();
                 if d == 2 {
                     set_brightness(BRIGHT.get());
@@ -221,12 +228,18 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
             } else if k == Kind::Volume {
                 let steps = crate::bar_input::wheel_notches(i32::MIN, wp);
                 if steps != 0 { add_volume(2 * steps); InvalidateRect(hw, null(), 0); repaint_bar(); }
+            } else if k == Kind::Mixer {
+                mixer::wheel(hw, delta);
             } else if k == Kind::Start {
                 wheel_start(hw, delta);
             }
         }
-        winrust_common::touch::WM_GESTURENOTIFY if k == Kind::Start => {
+        winrust_common::touch::WM_GESTURENOTIFY if matches!(k, Kind::Start | Kind::Mixer) => {
             winrust_common::touch::allow_vertical_pan(hw);
+            return DefWindowProcW(hw, msg, wp, lp);
+        }
+        winrust_common::touch::WM_GESTURE if k == Kind::Mixer => {
+            if mixer::touch_pan(hw, lp) { return 0; }
             return DefWindowProcW(hw, msg, wp, lp);
         }
         winrust_common::touch::WM_GESTURE if k == Kind::Start => {

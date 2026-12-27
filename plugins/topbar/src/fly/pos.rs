@@ -93,8 +93,10 @@ pub(crate) fn move_to_bar(k: Kind, bar: HWND, top: bool) {
 
 /// The bar of the other monitor the open panel is on, None on the main bar's monitor.
 pub(super) unsafe fn second_bar() -> Option<HWND> {
+    let hw = FH.get();
+    if hw.is_null() { return None; }
     let monitor = |w| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
-    let here = monitor(FH.get());
+    let here = monitor(hw);
     crate::second::bars().into_iter().map(|(bar, _)| bar).find(|&bar| monitor(bar) == here)
 }
 
@@ -215,7 +217,7 @@ pub(super) unsafe fn settle(k: Kind, x: i32, y: i32, w: i32, h: i32) {
     let rise = if glass { 0 } else { ((1.0 - opening_opacity(now_ms())) * sc(14) as f32) as i32 }; // where the slide-in is now
     SetWindowPos(hw, null_mut(), x, y + rise, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     if !glass {
-        let rgn = if k == Kind::Start && crate::start_win7() { start_region(w, h) } else { CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)) };
+        let rgn = if k == Kind::Start && crate::start_win7() { start_region(w, h) } else { CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(winrust_common::style::MENU_CORNER_D), rr(winrust_common::style::MENU_CORNER_D)) };
         SetWindowRgn(hw, rgn, 1);
     }
     InvalidateRect(hw, null(), 0);
@@ -254,12 +256,12 @@ pub(super) unsafe fn resize_state_panel(hw: HWND, k: Kind) {
     let offset = if glass || !winrust_common::motion::enabled() { 0 } else { ((1.0 - opening_opacity(now_ms())) * sc(14) as f32) as i32 };
     SetWindowPos(hw, null_mut(), x, y + offset, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     if !glass {
-        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
+        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(winrust_common::style::MENU_CORNER_D), rr(winrust_common::style::MENU_CORNER_D)), 1);
     }
 }
 
 pub(super) unsafe fn begin_state_reads(hw: HWND, k: Kind) {
-    if !matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt) {
+    if !matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Mixer) {
         return;
     }
     READ_GENERATION.set(READ_GENERATION.get() + 1);
@@ -269,6 +271,7 @@ pub(super) unsafe fn begin_state_reads(hw: HWND, k: Kind) {
     QUICK_READ.with_borrow_mut(|slot| slot.set_requested(k == Kind::Quick));
     BRIGHT_READ.with_borrow_mut(|slot| slot.set_requested(k == Kind::Quick));
     BT_READ.with_borrow_mut(|slot| slot.set_requested(matches!(k, Kind::Bt | Kind::Quick)));
+    mixer::set_requested(k == Kind::Mixer);
     deliver_reads(hw, k);
 }
 
@@ -284,7 +287,7 @@ pub(super) fn flyout_x(k: Kind, w: i32, sw: i32, bar_x: i32, bar_w: i32, start_l
         Kind::Start | Kind::Tools if start_left => bar_x,
         Kind::Start | Kind::Tools => bar_x + (bar_w - w) / 2,
         Kind::Menu => menu_x,
-        Kind::Quick | Kind::Volume | Kind::Wifi | Kind::Bt | Kind::Cal => bar_x + bar_w - w,
+        Kind::Quick | Kind::Volume | Kind::Wifi | Kind::Bt | Kind::Mixer | Kind::Cal => bar_x + bar_w - w,
     };
     raw.min(hi).max(margin)
 }

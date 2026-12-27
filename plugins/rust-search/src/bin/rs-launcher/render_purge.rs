@@ -8,6 +8,7 @@ pub(crate) struct View {
     pub(crate) text: Vec<u16>,
     pub(crate) rows: Vec<(String, String, isize, String)>, // title, subtitle, icon, glyph (instant rows)
     pub(crate) total: usize,
+    pub(crate) notice: Option<(RECT, String)>,
     pub(crate) sel_f: f32,
     pub(crate) caret: bool,
     pub(crate) cursor: usize,

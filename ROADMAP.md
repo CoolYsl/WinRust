@@ -8,6 +8,7 @@ Each item says how far it was checked: **tests** (unit tests), **built** (compil
 
 ### After v0.8.9
 
+- **Built-in Volume Mixer** (*built, tests; not run on a live system*): Quick Settings' mixer button and the speaker context menu now open a built-in flyout with master output switching and per-app volume/mute sliders instead of launching legacy `SndVol.exe`.
 - **Quiet background programs** (*tests; not run on a live system, gain not measured*): a new switch on the Speed page, off by default: programs with all windows minimized get efficiency mode and a lower memory priority, and full speed again once a window is restored.
 
 ### v0.8.9

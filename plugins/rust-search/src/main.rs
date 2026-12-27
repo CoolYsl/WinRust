@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 mod common;
+mod coverage;
+mod repair;
 use common::*;
 use winrust_common::content::{self, LIST};
 use winrust_common::search::{Exclude, NAMED, NAMED_ALL, NAMED_MAX, REQUEST_MAX, ask_excluding, excludes, is_launchable_ext, parse_excludes, path_tier, strip_app_ext};
@@ -200,6 +202,11 @@ fn main() {
         return;
     }
     let mut args: Vec<String> = winrust_common::launch::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--add-index") {
+        let Some((d, sid)) = install::index_request(&args[1..]) else { std::process::exit(2) };
+        if repair::add(d, sid).is_err() { std::process::exit(1); }
+        return;
+    }
     let (mut drive, mut explicit) = ('C', None);
     if args.first().map(|a| a == "-d").unwrap_or(false) && args.len() >= 2 {
         drive = args[1].chars().next().unwrap_or('C').to_ascii_uppercase();

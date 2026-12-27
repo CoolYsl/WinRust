@@ -199,7 +199,16 @@ pub(crate) fn sound_rows() -> Vec<Row> {
             rows.push(Row::Cycle(t!("Устройство вывода", "Output device", ja: "出力デバイス", pt: "Dispositivo de saída", zh: "输出设备", es: "Dispositivo de salida", de: "Ausgabegerät", fr: "Périphérique de sortie", tr: "Çıkış aygıtı", tw: "輸出裝置", ko: "출력 장치", uk: "Пристрій виводу", ar: "جهاز الإخراج", pl: "Urządzenie wyjściowe").into(), String::new, Op::AppOut(pid)));
         }
     }
+    push_advanced_sound_rows(&mut rows);
     rows
+}
+
+fn push_advanced_sound_rows(rows: &mut Vec<Row>) {
+    rows.extend([
+        Row::Header(t!("Дополнительно", "Advanced", ar: "متقدم", ja: "詳細設定", pt: "Avançado", zh: "高级", cs: "Pokročilé", es: "Avanzado", de: "Erweitert", fr: "Avancé", tr: "Gelişmiş", tw: "進階", ko: "고급", uk: "Додатково", pl: "Zaawansowane").into()),
+        Row::Item(t!("Дополнительные параметры звука…", "More sound settings…", ar: "المزيد من إعدادات الصوت…", ja: "サウンドの詳細設定…", pt: "Mais configurações de som…", zh: "更多声音设置…", cs: "Další nastavení zvuku…", es: "Más opciones de configuración de sonido…", de: "Weitere Soundeinstellungen …", fr: "Autres paramètres audio…", tr: "Diğer ses ayarları…", tw: "更多音效設定…", ko: "기타 소리 설정…", uk: "Додаткові параметри звуку…", pl: "Więcej ustawień dźwięku…").into(), "mmsys.cpl".into(), Cmd::ControlApplet("mmsys.cpl")),
+        Row::Item(t!("Параметры звука Windows…", "Windows sound settings…", ar: "إعدادات الصوت في Windows…", ja: "Windows のサウンド設定…", pt: "Configurações de som do Windows…", zh: "Windows 声音设置…", cs: "Nastavení zvuku Windows…", es: "Configuración de sonido de Windows…", de: "Windows-Soundeinstellungen …", fr: "Paramètres audio de Windows…", tr: "Windows ses ayarları…", tw: "Windows 音效設定…", ko: "Windows 소리 설정…", uk: "Параметри звуку Windows…", pl: "Ustawienia dźwięku Windows…").into(), String::new(), Cmd::NativeSettings(winrust_common::settings::native_uri("sound"))),
+    ]);
 }
 
 pub(crate) fn power_rows() -> Vec<Row> {
@@ -314,5 +323,15 @@ mod tests {
         push_wifi_rows(&mut without_portal, vec![wifi_net(true), wifi_net(false)], false);
         assert_eq!(without_portal.len(), 2);
         assert!(without_portal.iter().all(|r| !matches!(r, Row::Item(_, _, Cmd::Portal))));
+    }
+
+    #[test]
+    fn push_advanced_sound_rows_exposes_control_panel_and_native_sound_settings() {
+        let mut rows = vec![];
+        push_advanced_sound_rows(&mut rows);
+        assert_eq!(rows.len(), 3);
+        assert!(matches!(rows[0], Row::Header(_)));
+        assert!(matches!(rows[1], Row::Item(_, ref val, Cmd::ControlApplet("mmsys.cpl")) if val == "mmsys.cpl"));
+        assert!(matches!(rows[2], Row::Item(_, _, Cmd::NativeSettings("ms-settings:sound"))));
     }
 }

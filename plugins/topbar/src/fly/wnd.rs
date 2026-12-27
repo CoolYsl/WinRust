@@ -103,7 +103,8 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             START_HW.store(0, Release); READ_TARGET.store(0, Relaxed);
             match FLY.replace(None) {
                 Some(Kind::Start) => start_changed(),
-                Some(Kind::Menu) => { MPICK.take(); }
+                Some(Kind::Menu) => { MPICK.take(); MBACK.take(); }
+                Some(Kind::Mixer) => mixer::on_close(),
                 _ => {}
             }
             unfocused_unwatch();
@@ -262,18 +263,11 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 if changed { hover_calendar(hw); }
                 if !changed && !cal_clock_on() { return 0; }
             }
-            if k == Kind::Quick {
-                QUICK_READ.with_borrow_mut(ReadSlot::request);
-            }
-            if k == Kind::Wifi && PASS.with_borrow(|p| p.is_none()) {
-                NET_READ.with_borrow_mut(ReadSlot::request);
-            }
-            if k == Kind::Bt {
-                BT_READ.with_borrow_mut(ReadSlot::request);
-            }
-            if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt) {
-                deliver_reads(hw, k);
-            }
+            if k == Kind::Quick { QUICK_READ.with_borrow_mut(ReadSlot::request); }
+            if k == Kind::Wifi && PASS.with_borrow(|p| p.is_none()) { NET_READ.with_borrow_mut(ReadSlot::request); }
+            if k == Kind::Bt { BT_READ.with_borrow_mut(ReadSlot::request); }
+            if k == Kind::Mixer { mixer::request_read(); }
+            if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Mixer) { deliver_reads(hw, k); }
             InvalidateRect(hw, null(), 0);
         }
         WM_MOUSELEAVE if k == Kind::Start => start_bar::left(hw),
@@ -282,6 +276,8 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             cancel_pin_drag(false);
             start_bar::forget();
             TILE_GRAB.set(None); // the button came up elsewhere: the tile must not stay stuck to the pointer
+            DRAG.set(0);
+            mixer::cancel_drag();
             InvalidateRect(hw, null(), 0);
         }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_LBUTTONUP | WM_MOUSEWHEEL

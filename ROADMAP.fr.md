@@ -8,6 +8,7 @@ Chaque élément indique le niveau de vérification : **tests** (tests unitaires
 
 ### Après v0.8.9
 
+- **Mélangeur de volume intégré** (*compilé, testé ; jamais lancé sur un système réel*) : le bouton du mélangeur dans les réglages rapides et le menu du haut-parleur ouvrent désormais un panneau intégré avec changement de sortie audio et curseurs par application, au lieu de lancer l’ancien `SndVol.exe`.
 - **Programmes discrets en arrière-plan** (*testé ; jamais lancé sur un système réel, gain non mesuré*) : une nouvelle option de la page Vitesse, désactivée par défaut : les programmes dont toutes les fenêtres sont réduites passent en mode efficacité avec une priorité mémoire plus basse, et retrouvent leur pleine vitesse dès qu’une fenêtre est restaurée.
 
 ### v0.8.9

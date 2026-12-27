@@ -90,7 +90,7 @@ pub(super) fn run() {
             return;
         }
         if let Some(p) = winrust_common::launch::args().skip_while(|a| a != "--preview").nth(1) {
-            init_dpi_awareness();
+            init_dpi_awareness(); let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             barmon::apply();
             let s = main_bar_scale();
             SCALE.set(s);
@@ -148,7 +148,7 @@ pub(super) fn run() {
                     fly::preview_type(&q); // as if this had been typed into the search
                 }
             } else {
-                fly::toggle(match p.as_str() { "wifi" => fly::Kind::Wifi, "bt" => fly::Kind::Bt, "volume" => fly::Kind::Volume, _ => fly::Kind::Quick });
+                fly::toggle(match p.as_str() { "wifi" => fly::Kind::Wifi, "bt" => fly::Kind::Bt, "volume" => fly::Kind::Volume, "mixer" => fly::Kind::Mixer, _ => fly::Kind::Quick });
             }
             let mut msg: MSG = zeroed();
             while winrust_common::msg::next(&mut msg) {

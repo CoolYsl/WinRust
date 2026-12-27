@@ -10,6 +10,9 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 #[path = "../../common.rs"]
 mod common;
+#[path = "../../coverage.rs"]
+mod coverage;
+mod drives;
 #[path = "../../regsweep.rs"]
 mod regsweep;
 #[path = "../../run.rs"]

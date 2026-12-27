@@ -105,6 +105,8 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
             0
         }
         WM_KEYDOWN | WM_SYSKEYDOWN if copy_path_key(wp as u32) => 0,
+        drives::WM_DRIVES => { drives::receive(h); 0 }
+        WM_KEYDOWN | WM_SYSKEYDOWN if lp & (1 << 30) == 0 && drives::key(h, wp as u32) => 0,
         WM_KEYDOWN => {
             // A held Enter must not open another prompt or retry a cancelled launch.
             if wp == VK_RETURN as usize && lp & (1 << 30) != 0 && st(|s| s.run) { return 0; }
@@ -159,8 +161,8 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
                 }
                 VK_DOWN => move_sel(1),
                 VK_UP => move_sel(-1),
-                VK_NEXT => move_sel(MAX_ROWS as isize),
-                VK_PRIOR => move_sel(-(MAX_ROWS as isize)),
+                VK_NEXT => move_sel(st(|s| drives::rows(s)) as isize),
+                VK_PRIOR => move_sel(-(st(|s| drives::rows(s)) as isize)),
                 key @ (VK_BACK | VK_DELETE) => {
                     st(|s| s.erase(key == VK_DELETE, ctrl));
                     text_changed(h);
