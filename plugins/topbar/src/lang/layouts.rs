@@ -23,15 +23,33 @@ pub(super) unsafe fn choices(own: bool) -> (Vec<Choice>, Choice) {
     (list, (current, selected))
 }
 
-/// `next_lang` has another input method to go to. With only one, Win+Space is left to the programs that use it (PowerToys).
-/// Text services sharing one layout count separately: `next_lang` activates their own profile, which the bar also reads
-/// for its indicator; Explorer's switcher changed only the window in front and left the indicator on the default one.
-pub(crate) static CAN_SWITCH: AtomicBool = AtomicBool::new(true);
+/// `next_lang` has another input method to go to. Starts false: until the first language check the bar does not know
+/// whether the key has anything to do (one input method: Win+Space is left to PowerToys and the like).
+pub(crate) static CAN_SWITCH: AtomicBool = AtomicBool::new(false);
+
+/// The bar can tell every input method apart: `choices` splits several text services sharing a layout only for Chinese.
+/// Another language with two services (e.g. two Japanese IMEs) keeps Explorer's switcher, which changes the foreground
+/// thread and reaches the second service; `next_lang` would only toggle the layout and hide it.
+pub(crate) static OWN_SWITCH: AtomicBool = AtomicBool::new(false);
+
+/// Whether the keyboard hook keeps Win+Space: there is something to switch to, and no system switcher that has to do it.
+pub(crate) fn takes_win_space(can_switch: bool, system_switcher: bool, own_front: bool, own_switch: bool) -> bool {
+    can_switch && (!system_switcher || own_front || own_switch)
+}
+
+/// No language has several text services that `choices` cannot tell apart (see `OWN_SWITCH`).
+pub(super) fn splits_services(langs: &[u16], services: impl Fn(u16) -> usize) -> bool {
+    langs.iter().all(|&lang| lang & 0x3ff == LANG_CHINESE as u16 || services(lang) < 2)
+}
 
 /// Asked again when the window in front or its layout changes: an input method was added in Settings meanwhile.
-pub(super) unsafe fn update_can_switch(source: (isize, isize)) {
+pub(super) unsafe fn update_own_switch(source: (isize, isize)) {
     thread_local!(static ASKED: Cell<(isize, isize)> = const { Cell::new((0, 0)) });
     if ASKED.replace(source) != source {
+        let mut langs: Vec<u16> = layouts().0.into_iter().map(|k| k as u16).collect();
+        langs.sort_unstable();
+        langs.dedup();
+        OWN_SWITCH.store(splits_services(&langs, |lang| profile::enabled(lang).len()), Relaxed);
         CAN_SWITCH.store(choices(false).0.len() > 1, Relaxed);
     }
 }

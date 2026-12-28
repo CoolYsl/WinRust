@@ -41,7 +41,8 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
         // right click: the virtual desktops (#367). Windows' own shortcuts for them need Explorer, like Win+Tab above
         TASKVIEW if !left && !mid && !find_other("Shell_TrayWnd").is_null() => desktops_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), TASKVIEW)),
         TASKVIEW if left => toggle_task_grid(),
-        // left: the language picker; right: straight to the next one (Win+Space is explorer's, gone under rs-shell)
+        // left: the language picker; right: straight to the next one (Win+Space is taken by the bar when there is more
+        // than one input method, and is gone under rs-shell)
         LANG if left => lang_menu(BAR.load(Relaxed) as HWND),
         LANG => next_lang(BAR.load(Relaxed) as HWND, false),
         WIFI_I if left => if let Some(k) = tray_click_kind(WIFI_I, opt(Opt::ClassicFlyouts) != 0) { fly::toggle_click(k); },
